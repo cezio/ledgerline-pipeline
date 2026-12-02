@@ -263,3 +263,7 @@ source-data/
 decisions*.csv
 outcomes*.csv
 followups.log
+# Weekly review output: contains lead names, emails and messages
+reports/
+weekly_review*.csv
+weekly_review.log

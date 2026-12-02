@@ -214,6 +214,43 @@ def follow_ups(
             typer.echo(f"      {o.hubspot_lead_id:<10} {o.email:<40} {what}")
 
 
+@app.command("weekly-review")
+def weekly_review(
+    out: Annotated[Path, typer.Option("--out", "-o")] = Path("weekly_review.csv"),
+    execute: Annotated[bool, typer.Option(help="Mark the selected leads in HubSpot (weekly review = true).")] = False,
+    on: Annotated[str | None, typer.Option(
+        "--date", "--today",
+        help="Review the 7 days ending with this date, YYYY-MM-DD, whole day included (default: the last 7 days "
+             "up to now)")] = None,
+    seed: Annotated[str | None, typer.Option(help="Random seed (default: the ISO week, e.g. 2026-W49)")] = None,
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Don't ask for confirmation (for cron)")] = False,
+    transport: TransportOpt = None,
+    data_dir: DataDirOpt = None,
+) -> None:
+    """Pick up to 15 of last week's NO-GO leads for a person to check, and write them to a CSV."""
+    from .pipeline.weekly_review import WeeklyReviewSampler, write_weekly_review_csv
+
+    settings = _settings(transport, None, data_dir)
+    if execute and settings.transport_mode == "http" and not yes:
+        typer.confirm("Mark the selected leads as in this week's review in HubSpot?", abort=True)
+    on_date = _date(on)
+    sampler_window = {}
+
+    async def go(_pipe: LeadPipeline, integ: Integrations):
+        sampler = WeeklyReviewSampler(settings, integ)
+        sampler_window["w"] = sampler.window(on_date)
+        return await sampler.run(on_date, execute=execute, seed=seed)
+
+    items = _run(settings, go)
+    since, until = sampler_window["w"]
+    typer.echo(f"Window: leads created {since:%Y-%m-%d %H:%M} to {until:%Y-%m-%d %H:%M} UTC")
+    write_weekly_review_csv(out, items)
+    typer.echo(f"{len(items)} NO-GO leads selected for review -> {out}" + ("" if execute else " (dry run: not marked)"))
+    for group in ("too_small", "billing_match", "buying_language", "low_certainty", "random"):
+        if n := sum(i.group == group for i in items):
+            typer.echo(f"  {group:<16} {n}")
+
+
 @app.command()
 def serve(host: str = "127.0.0.1", port: int = 8000, reload: bool = False) -> None:
     """Run the webhook server."""

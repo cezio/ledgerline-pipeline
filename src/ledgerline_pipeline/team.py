@@ -54,6 +54,12 @@ class Team(BaseModel):
         return next((ae for ae in self.account_executives
                      if hubspot_owner_id and ae.hubspot_owner_id == str(hubspot_owner_id)), None)
 
+    def find_account_manager(self, name_or_owner_id: str) -> Person | None:
+        """An account manager (or the default one) by name, case-insensitive, or by HubSpot owner ID."""
+        key = name_or_owner_id.strip().lower()
+        return next((p for p in [*self.account_managers, self.default_account_manager]
+                     if key and (p.name.lower() == key or p.hubspot_owner_id == key)), None)
+
     def account_manager(self, name: str | None) -> Person:
         if name:
             for am in self.account_managers:

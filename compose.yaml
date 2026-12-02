@@ -35,3 +35,19 @@ services:
     healthcheck:
       disable: true  # the image's healthcheck is for the web server
     restart: "no"
+
+  # One-shot job: weekly review sample of NO-GO leads. Writes reports/weekly_review.csv and marks the selected
+  # leads in HubSpot. In the `jobs` profile; docker/crontab runs it every Monday morning.
+  weekly_disqualified:
+    <<: *pipeline
+    profiles: ["jobs"]
+    # Run as the host user so the CSV in ./reports belongs to you, not to the container's user. Pass your IDs:
+    #   LEDGERLINE_UID=$(id -u) LEDGERLINE_GID=$(id -g) docker compose --profile jobs run --rm weekly_disqualified
+    user: "${LEDGERLINE_UID:-1000}:${LEDGERLINE_GID:-1000}"
+    command: ["ledgerline", "weekly-review", "--execute", "--yes", "--out", "/reports/weekly_review.csv"]
+    volumes:
+      - ./source-data:/data:ro
+      - ./reports:/reports
+    healthcheck:
+      disable: true
+    restart: "no"

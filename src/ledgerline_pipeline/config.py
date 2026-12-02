@@ -31,6 +31,12 @@ class Settings(BaseSettings):
     """Lead owners whose leads the pipeline may re-status: names (as in the `owner` column) and/or HubSpot owner IDs.
     A lead owned by anyone else keeps its status and reason; one with no owner yet counts as the SDR queue.
     Empty list = no restriction."""
+    protected_statuses: list[str] = ["Nurture", "Unresponsive"]
+    """Initial lead statuses the pipeline never changes (status and reason are kept), even on SDR-owned leads.
+    Names as in the leads' status column; case-insensitive."""
+    ex_sales_account_manager: str = ""
+    """Who EX-SALES leads (existing customers asking about plans, seats, features) are assigned to: an account
+    manager's name or HubSpot owner ID from the team file. Empty = the team file's default account manager."""
     customer_matchers: list[str] = ["hubspot", "stripe", "quickbooks", "csv"]
     """Existing-customer checks to run, all in parallel. `csv` needs `data_dir`."""
     duplicate_window_days: int = 30
@@ -122,6 +128,15 @@ class Settings(BaseSettings):
     slack_channel_leads: str = "#inbound-leads"
     slack_channel_account_management: str = "#account-management"
     slack_channel_support: str = "#support-escalations"
+
+    # --- weekly review of NO-GO leads ------------------------------------------------------------
+    weekly_review_size: int = 15
+    """At most this many leads in the weekly sample."""
+    weekly_review_per_group: int = 3
+    """At most this many from each priority group (too small, Stripe/QuickBooks, buying language, low certainty)."""
+    weekly_review_days: int = 7
+    weekly_review_low_certainty: float = 0.8
+    """A message read below this certainty counts as "low certainty"."""
 
     # --- logging ------------------------------------------------------------------------------
     log_level: str = "INFO"

@@ -107,11 +107,12 @@ class FakeBackend:
     def add_inbound_lead(self, contact: dict[str, str], lead: dict[str, str] | None = None) -> str:
         """Create a HubSpot contact + lead pair, as a website form fill would. Returns the lead ID."""
         cid, lid = str(next(self._ids)), str(next(self._ids))
+        created = (lead or {}).get("hs_createdate") or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
         self.contacts[cid] = {"id": cid, "properties": dict(contact)}
         self.leads[lid] = {
             "id": lid,
-            "properties": {"hs_lead_name": contact.get("email", ""), **(lead or {})},
-            "createdAt": datetime.now(UTC).isoformat(),
+            "properties": {"hs_lead_name": contact.get("email", ""), "hs_createdate": created, **(lead or {})},
+            "createdAt": created,
             "associations": {"contacts": {"results": [{"id": cid, "type": "lead_to_primary_contact"}]}},
         }
         return lid
@@ -172,6 +173,11 @@ class FakeBackend:
                 return str(v) == str(f["value"])
             if op == "NEQ":
                 return str(v) != str(f["value"])
+            if op in ("GT", "GTE", "LT", "LTE"):
+                a, b = _as_ms(v), _as_ms(f["value"])
+                if a is None or b is None:
+                    return False
+                return {"GT": a > b, "GTE": a >= b, "LT": a < b, "LTE": a <= b}[op]
             raise ValueError(f"mock search does not support operator {op}")
 
         @t.route("POST", r"/crm/v3/objects/leads/search")
@@ -300,3 +306,16 @@ class FakeBackend:
                                                      "ts": f"{len(self.slack_messages)}.000"})
 
         return t
+
+
+def _as_ms(value: object) -> float | None:
+    """A HubSpot date value (epoch milliseconds or ISO string) as epoch milliseconds."""
+    if value in (None, ""):
+        return None
+    s = str(value)
+    if s.lstrip("-").isdigit():
+        return float(s)
+    try:
+        return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp() * 1000
+    except ValueError:
+        return None

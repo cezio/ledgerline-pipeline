@@ -29,7 +29,9 @@ async def run(pipe, integrations, lead_id):
     ({"company": "Rank Co", "email": "s@seo.example", "message": "backlinks, 50 links"}, "Disqualified", "Vendor pitch"),
     ({"jobtitle": "MBA candidate", "message": "Demo please"}, "Disqualified", "Student or researcher"),
     ({"email": "anika.moreau@stanhopelegal.example", "company": "Stanhope Legal",
-      "message": "Locked out, reset link never arrives"}, "Disqualified", "Existing customer"),        # EX-SUPPORT
+      "message": "Locked out, reset link never arrives"}, "Routed to support", "Existing customer"),   # EX-SUPPORT
+    ({"email": "anika.moreau@stanhopelegal.example", "company": "Stanhope Legal",
+      "message": "We want to add 5 more seats"}, "Routed to account manager", "Existing customer"),   # EX-SALES
 ])
 async def test_status_written_for_each_category(make_pipe, integrations, fake, contact, status, reason):
     lid = fake.add_inbound_lead({**CONTACT, **contact})
@@ -80,6 +82,38 @@ async def test_non_sdr_lead_is_left_completely_alone(make_pipe, integrations, fa
 
 async def test_sdr_owned_lead_is_written(make_pipe, integrations, fake):
     pipe = make_pipe(sdr_owners=["Jules Tan", "1005"])
-    lid = fake.add_inbound_lead({**CONTACT, "message": "backlinks for sale"}, {P.OWNER: "1005", STATUS: "Nurture"})
+    lid = fake.add_inbound_lead({**CONTACT, "message": "backlinks for sale"}, {P.OWNER: "1005", STATUS: "Working"})
     await run(pipe, integrations, lid)
     assert fake.leads[lid]["properties"][STATUS] == "Disqualified"
+
+
+async def test_nurture_status_is_kept_and_no_invitation_is_sent(make_pipe, integrations, fake):
+    pipe = make_pipe(sdr_owners=["Jules Tan", "1005"])
+    lid = fake.add_inbound_lead({**CONTACT, "message": "Retainer billing demo please"},
+                                {P.OWNER: "1005", STATUS: "Nurture", P.DISQUALIFIED_REASON: "Too small"})
+    out = await run(pipe, integrations, lid)
+    props = fake.leads[lid]["properties"]
+    assert (props[STATUS], props[P.DISQUALIFIED_REASON]) == ("Nurture", "Too small")  # kept
+    assert out.status_change.status_protected and out.result.status_written is None
+    assert props[P.CATEGORY] == "ICP-LEAD"
+    assert not fake.emails_sent  # status isn't Working, so no invitation
+    assert any("status stays Nurture (protected status)" in s for s in out.result.skipped)
+    assert P.CALL_INVITED not in props
+
+
+@pytest.mark.parametrize("initial", [None, "Working", "Disqualified"])
+async def test_invitation_sent_when_lead_ends_up_working_with_an_ae(make_pipe, integrations, fake, team, initial):
+    pipe = make_pipe(sdr_owners=["Jules Tan", "1005"])
+    lid = fake.add_inbound_lead({**CONTACT, "message": "Retainer billing demo please"},
+                                {P.OWNER: "1005", **({STATUS: initial} if initial else {})})
+    await run(pipe, integrations, lid)
+    props = fake.leads[lid]["properties"]
+    assert props[STATUS] == "Working" and len(fake.emails_sent) == 1
+    assert team.account_executive_by_owner(props[P.OWNER]) is not None  # transferred to an AE
+
+
+async def test_no_invitation_without_a_hubspot_lead_to_transfer(make_pipe, fake, make_lead):
+    out = await make_pipe().run(make_lead(message="Retainer billing demo please"))  # e.g. a CSV row
+    assert out.categorization.category.value == "ICP-LEAD"
+    assert not fake.emails_sent
+    assert any("no HubSpot lead to transfer" in s for s in out.result.skipped)

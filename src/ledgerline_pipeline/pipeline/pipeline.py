@@ -70,7 +70,8 @@ class LeadPipeline:
         started = time.perf_counter()
         profile = await self.describer.describe(lead)
         categorization = categorize(profile)
-        change = status_change(lead, categorization, self.describer.settings.sdr_owners)
+        s = self.describer.settings
+        change = status_change(lead, categorization, s.sdr_owners, s.protected_statuses)
         log_event(log, "categorize.done", lead_id=lead.lead_id, category=categorization.category.value,
                   disqualified_reason=categorization.disqualified_reason, reasons="; ".join(categorization.reasons),
                   initial_status=change.initial_status or "-",
@@ -78,6 +79,7 @@ class LeadPipeline:
                   new_status=change.new_status or "-", new_disqualification_reason=change.new_disqualification_reason or "-",
                   status_changed=change.status_changed, reason_changed=change.reason_changed,
                   owner=lead.owner or "-", hubspot_owner_id=lead.hubspot_owner_id, status_locked=change.status_locked,
+                  status_protected=change.status_protected,
                   matches_initial="n/a" if change.matches_initial is None else change.matches_initial)
         result = await self.processor.process(profile, categorization, change) if execute else None
         log_event(

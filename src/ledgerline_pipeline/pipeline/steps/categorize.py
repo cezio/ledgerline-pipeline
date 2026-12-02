@@ -11,6 +11,9 @@ MIN_CERTAINTY = 0.6
 NO_GO_CERTAINTY = 0.7
 """Spam / vendor / student / competitor messages are disqualified at or above this certainty."""
 
+DUPLICATE_ROUTE_CERTAINTY = 0.7
+"""A duplicate whose message is clearly (above this) a purchase or support enquiry is routed, not disqualified."""
+
 _NO_GO_INTENTS = {
     MessageIntent.SPAM: "spam",
     MessageIntent.VENDOR_PITCH: "vendor pitch",
@@ -32,7 +35,17 @@ def _categorize(p: LeadProfile) -> Categorization:
     if p.is_junk:
         return _no_go("spam", "test or junk submission")
     if p.is_duplicate:
-        return _no_go("duplicate", f"{p.previous_leads_same_email_recent} earlier lead(s) from the same email recently")
+        repeat = f"{p.previous_leads_same_email_recent} earlier lead(s) from the same email recently"
+        # An existing customer writing again with a clear purchase or support question is chasing an answer: route
+        # it. Everyone else's repeat submission stays NO-GO, and so do students and competitors.
+        if certainty > DUPLICATE_ROUTE_CERTAINTY and not (p.is_competition or p.is_student):
+            if intent is MessageIntent.SUPPORT and p.is_existing_customer:
+                return Categorization(category=Category.EX_SUPPORT,
+                                      reasons=[f"repeat submission ({repeat}) with a support request ({certainty:.2f})"])
+            if intent is MessageIntent.PURCHASE and p.is_existing_customer:
+                return Categorization(category=Category.EX_SALES,
+                                      reasons=[f"repeat submission ({repeat}) that wants to buy ({certainty:.2f})"])
+        return _no_go("duplicate", repeat)
     if p.is_competition:
         return _no_go("competition", "company or message matches a competitor")
     if p.is_student:
@@ -81,13 +94,17 @@ def _categorize(p: LeadProfile) -> Categorization:
 
 
 # ------------------------------------------------------------------------------------------ CRM status
+# Statuses added for existing customers who used the sales form (they don't exist in the historical data).
+ROUTED_TO_ACCOUNT_MANAGER = "Routed to account manager"
+ROUTED_TO_SUPPORT = "Routed to support"
+
 # What each category means for the lead's CRM status, in the vocabulary of sales/leads.csv.
 CATEGORY_STATUS: dict[Category, tuple[str, str] | None] = {  # None would mean "leave the status as it is"
     Category.ICP_LEAD: ("Working", ""),
     Category.NON_ICP_LEAD: ("Working", ""),
     Category.REVIEW: ("Working", ""),  # a person reviews it: open, not disqualified
-    Category.EX_SALES: ("Working", "Existing customer"),
-    Category.EX_SUPPORT: ("Disqualified", "Existing customer"),
+    Category.EX_SALES: (ROUTED_TO_ACCOUNT_MANAGER, "Existing customer"),
+    Category.EX_SUPPORT: (ROUTED_TO_SUPPORT, "Existing customer"),
 }
 NO_GO_STATUS: dict[str, tuple[str, str]] = {
     "duplicate": ("Duplicate", "Repeat submission"),
@@ -120,12 +137,14 @@ def owned_by_sdr(lead: Lead, sdr_owners: Iterable[str]) -> bool:
     return not sdrs or not owners or bool(owners & sdrs)
 
 
-def status_change(lead: Lead, c: Categorization, sdr_owners: Iterable[str] = ()) -> StatusChange:
+def status_change(
+    lead: Lead, c: Categorization, sdr_owners: Iterable[str] = (), protected_statuses: Iterable[str] = ()
+) -> StatusChange:
     """Compare the lead's status before the pipeline with the one its category implies.
 
-    A category mapped to None in CATEGORY_STATUS implies no status and never counts as a change. A lead owned by
-    someone who is not an SDR keeps its status and reason (`status_locked`), but `matches_initial` still says whether
-    the category agrees with them.
+    A category mapped to None in CATEGORY_STATUS implies no status and never counts as a change. The status and
+    reason are kept when the lead's owner is not an SDR (`status_locked`) or the initial status is protected, e.g.
+    Nurture (`status_protected`); `matches_initial` still says whether the category agrees with them.
     """
     initial_status, initial_reason = lead.status.strip(), lead.disqualified_reason.strip()
     implied_status = c.status if c.status is not None else initial_status
@@ -137,9 +156,12 @@ def status_change(lead: Lead, c: Categorization, sdr_owners: Iterable[str] = ())
             implied_status == "Working" and initial_status in LATER_WORKING_STATUSES)
         matches = same_status and implied_reason == initial_reason
     locked = not owned_by_sdr(lead, sdr_owners)
-    new_status, new_reason = (initial_status, initial_reason) if locked else (implied_status, implied_reason)
+    protected = not locked and initial_status.lower() in {s.strip().lower() for s in protected_statuses}
+    keep = locked or protected
+    new_status, new_reason = (initial_status, initial_reason) if keep else (implied_status, implied_reason)
     return StatusChange(
         status_locked=locked,
+        status_protected=protected,
         matches_initial=matches,
         initial_status=initial_status,
         initial_disqualification_reason=initial_reason,

@@ -46,7 +46,8 @@ Everything runs on mocks until `.env` says otherwise. Work through these in orde
 - [ ] Create the custom lead properties listed under [HubSpot setup](#hubspot-setup). Without them every
   lead update fails.
 - [ ] **Check** the lead status property and its values. The pipeline now **writes** statuses (Working,
-  Disqualified, Duplicate, Nurture), so every one it uses must exist. Map pipeline stages with
+  Disqualified, Duplicate, Nurture, and the new **Routed to account manager** and **Routed to support**), so every
+  one it uses must exist. Add the two new ones to the lead status options (or pipeline stages). Map pipeline stages with
   `LEDGERLINE_HUBSPOT_STATUS_MAP` and set `LEDGERLINE_HUBSPOT_LEAD_REASON_PROPERTY` if the portal already has a
   disqualification reason property. The defaults assume the status is in
   `hs_pipeline_stage`, with `Working` and `Nurture` as values. For a pipeline stage, HubSpot stores the stage's
@@ -120,12 +121,13 @@ Everything runs on mocks until `.env` says otherwise. Work through these in orde
   - for a support message, the Zendesk ticket.
 - [ ] Start the web service: `docker compose up -d --build`. Then watch the first few real leads in the logs.
 
-### 7. Follow-up schedule
+### 7. Scheduled jobs
 
 - [ ] Edit `LEDGERLINE_DIR` in `docker/crontab` to the project's path on the server.
 - [ ] Decide on sending hours. `0 */4 * * *` also runs at midnight and 4am. For working hours only, use
   `0 8-20/4 * * 1-5`. Times are the server's time zone.
-- [ ] Install it: `(crontab -l 2>/dev/null; cat docker/crontab) | crontab -`. After the first run, check
+- [ ] Create `reports/` next to `compose.yaml` for the weekly review CSV, and decide who receives it.
+- [ ] Install both jobs: `(crontab -l 2>/dev/null; cat docker/crontab) | crontab -`. After the first run, check
   `followups.log`.
 
 ## `classify` output
@@ -142,8 +144,8 @@ One row per lead, in three parts:
 | Category | `new_status` | `new_disqualification_reason` |
 |---|---|---|
 | ICP-LEAD, NON-ICP LEAD, REVIEW | Working | (none) |
-| EX-SALES | Working | Existing customer |
-| EX-SUPPORT | Disqualified | Existing customer |
+| EX-SALES | **Routed to account manager** | Existing customer |
+| EX-SUPPORT | **Routed to support** | Existing customer |
 | NO-GO (duplicate) | Duplicate | Repeat submission |
 | NO-GO (spam / vendor pitch / student / competition) | Disqualified | Spam or test / Vendor pitch / Student or researcher / Suspected competitor |
 
@@ -156,6 +158,9 @@ The comparison columns:
   on their `hubspot_owner_id`, which the webhook and `process-hubspot-lead` now read. Add or remove people as the team changes. Leads with no owner yet count as the SDR queue,
   and an empty list means no restriction. A locked lead keeps its status and reason, but
   `category_matches_initial` still shows whether the category agrees with what its owner decided.
+- `status_protected`: `true` when the status was **not** changed because the lead's current status is protected.
+  `LEDGERLINE_PROTECTED_STATUSES` is a JSON list, default `["Nurture", "Unresponsive"]`. This applies to SDR-owned leads too.
+  The status and reason are kept. The category's actions still run, apart from the ICP invitation.
 - `category_matches_initial`:
   - `true` when the category agrees with the earlier status and reason. A `Working` lead that later became
     `Unresponsive` or `Converted to opportunity` still agrees.
@@ -195,6 +200,7 @@ These are pure rules with no I/O, checked in this order:
 | Category | When |
 |---|---|
 | **NO-GO LEAD** | junk, duplicate, competition, `is_student`, or the message is spam / vendor pitch / student / competitor with certainty ≥ 0.7. `disqualified_reason` says which. |
+| (duplicates) | A duplicate from an **existing customer** whose message is a **purchase** or **support** enquiry with certainty **above 0.7** becomes **EX-SALES** or **EX-SUPPORT** instead of NO-GO. Every other duplicate stays NO-GO, including those flagged as students or competitors. |
 | **EX-SUPPORT** | existing customer and the message is a support request (certainty ≥ 0.6) |
 | **EX-SALES** | existing customer, anything else (upgrade, downgrade, seats, features, or no message) |
 | **ICP-LEAD** | matches the ICP, business email, real company, and the message wants to buy (or there is no message) |
@@ -207,10 +213,17 @@ These are pure rules with no I/O, checked in this order:
 |---|---|
 | ICP-LEAD | The AE is picked by company size, following the sales playbook: under 200 staff goes to Nick or Leila, 200 and over to Owen or Grace. The same lead always gets the same AE. The AE sends the demo invitation (`sdr.md` "Reply to demo request") through the HubSpot transactional email API. The lead is assigned to that AE, the invitation fields are set, and a post goes to Slack `#inbound-leads`. It is never sent twice to the same lead. |
 | NON-ICP LEAD | Manual review, high priority; Slack `#inbound-leads` |
-| EX-SALES | Reassigned in HubSpot to the customer's account manager (from `customers.csv` or the HubSpot company owner); Slack `#account-management` |
-| EX-SUPPORT | A Zendesk ticket is created and its ID written to the lead, which is reassigned to a support agent; Slack `#support-escalations` |
+| EX-SALES | Status **Routed to account manager**. Owner: the account manager set in `LEDGERLINE_EX_SALES_ACCOUNT_MANAGER` (a name or HubSpot owner ID from the team file; empty = the team file's default account manager). Slack `#account-management`, naming the customer's own account manager too. |
+| EX-SUPPORT | Status **Routed to support**. A Zendesk ticket is created and its ID written to the lead. Owner: the account manager who manages the customer (from `customers.csv` or the HubSpot company owner; the default account manager if unknown). Slack `#support-escalations`. |
 | REVIEW | Manual review, normal priority; Slack `#inbound-leads` |
 | NO-GO LEAD | Disqualified with the reason |
+
+**When the ICP invitation is sent.** Only when the lead really ends up with the AE as a Working lead:
+- it is a HubSpot lead, so the new owner can be written;
+- the chosen AE is an account executive in the team file;
+- its resulting status is Working. A protected Nurture or Unresponsive lead keeps its status, so it isn't invited.
+
+Otherwise the reason is recorded under `skipped`. The lead is still assigned to the AE when it's in HubSpot.
 
 Every category also writes the describe/categorize results to the HubSpot lead. A failed Slack post or
 email is recorded in `result.errors` and doesn't stop the HubSpot update. Handlers are registered per
@@ -223,7 +236,9 @@ category with `@handles(Category.X)`.
   CRM's own wording, for example "Spam or test";
 - `ledgerline_disqualified` is set to true for Disqualified and Duplicate.
 
-It is written only when the status or reason actually changes. The lead's current values are read from HubSpot
+It is written only when the status or reason actually changes, and never when the lead's current status is in
+`LEDGERLINE_PROTECTED_STATUSES` (default `["Nurture", "Unresponsive"]`). For a protected status, the rest of step 3
+still runs, except the ICP invitation, which needs the lead to end up as Working. The lead's current values are read from HubSpot
 when it is loaded.
 
 **Leads not owned by an SDR are left alone.** If the owner isn't on `LEDGERLINE_SDR_OWNERS` (and the lead has an
@@ -303,6 +318,41 @@ booking signals.
 - Each send has a `sendId` of `followup<n>-<lead id>`, so HubSpot rejects a repeat.
 - `--today YYYY-MM-DD` simulates a date.
 
+### Weekly review of NO-GO leads (`pipeline/weekly_review.py`)
+
+`uv run ledgerline weekly-review` picks up to **15** NO-GO leads for a person to check. It's a dry run by
+default; add `--execute` to mark the leads in HubSpot. It considers leads that:
+- were created in the last 7 days, or with `--date YYYY-MM-DD` in the 7 days **ending with that date**. The whole
+  day is included, in UTC, so `--date 2026-11-09` covers 3 Nov 00:00 to 10 Nov 00:00. Leads created later are
+  left out, which makes it possible to re-run any past week;
+- haven't been in a sample yet (`ledgerline_weekly_review` empty or false);
+- are NO-GO: categorized NO-GO by the pipeline, or disqualified in HubSpot. The second part includes reps' own
+  "Too small" disqualifications, which the pipeline never makes.
+
+It fills the 15 slots in this order, at most 3 per group. A lead counts in the first group it matches:
+
+| Group | Lead |
+|---|---|
+| `too_small` | disqualified as "Too small" |
+| `billing_match` | matched a Stripe or QuickBooks customer |
+| `buying_language` | message mentions seats, pricing, a quote, a demo, a plan, an upgrade, a new office... |
+| `low_certainty` | message read with certainty below 0.8 |
+| `random` | the remaining slots: a random sample of the other NO-GO leads |
+
+**How the sample is drawn.** The random choices use the ISO week of the window's last day as the seed, so a re-run in the same week gives
+the same sample. Use `--seed` to override it.
+
+**Marking.** With `--execute`, each selected lead gets `ledgerline_weekly_review = true`, which also keeps it out
+of later samples.
+
+**The output** is `weekly_review.csv` (or `--out`), with the group, the lead's details, its status, reason and
+category, and the message. The empty `reviewer_agreed` column is for the reviewer's notes. Record the verdict
+on the lead in HubSpot in `ledgerline_reviewer_agreed`.
+
+**Settings:** `LEDGERLINE_WEEKLY_REVIEW_SIZE` (15), `..._PER_GROUP` (3), `..._DAYS` (7) and `..._LOW_CERTAINTY` (0.8).
+
+The CSV contains names, email addresses and messages. `reports/` and `weekly_review*.csv` are in `.gitignore`.
+
 ## HubSpot setup
 
 **Lead properties.** Create these custom properties on the **lead** object. The names are in
@@ -326,6 +376,8 @@ booking signals.
 | `ledgerline_last_followup_sent_at`, `ledgerline_followup_stopped_at` | datetime | follow-ups |
 | `ledgerline_followup_stopped_reason` | text: replied / booked / support ticket / no response | follow-ups |
 | `ledgerline_nurture_reason` | text | follow-ups |
+| `ledgerline_weekly_review` | bool, default false | pipeline sets false; `weekly-review` sets true |
+| `ledgerline_reviewer_agreed` | bool, default false | pipeline sets false; the reviewer sets it |
 | `ledgerline_call_scheduled_at`, `ledgerline_call_happened_at`, `ledgerline_call_successful` | datetime / bool | meetings / call tracking (not this pipeline) |
 
 **Invitation email.** Build a transactional email from "Reply to demo request" in
@@ -422,6 +474,16 @@ To add another transport, implement the two-method protocol and pass it to `Inte
 docker compose up --build                             # web service on http://localhost:8000
 LEDGERLINE_WEB_PORT=18000 docker compose up --build   # if 8000 is taken on the host
 ```
+
+**Weekly review job.** `weekly_disqualified` runs `ledgerline weekly-review --execute --yes` once and writes
+`reports/weekly_review.csv`. It runs as your host user, so the file is yours; pass your IDs:
+
+```bash
+mkdir -p reports
+LEDGERLINE_UID=$(id -u) LEDGERLINE_GID=$(id -g) docker compose --profile jobs run --rm weekly_disqualified
+```
+
+`docker/crontab` runs it every Monday at 07:00, appending to `weekly_review.log`.
 
 **Follow-up job.** The `followups` service runs `ledgerline follow-ups --execute --yes` once and exits. It is
 in the `jobs` profile, so `docker compose up` doesn't start it. `docker/crontab` runs it every 4 hours:

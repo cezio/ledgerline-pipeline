@@ -15,4 +15,6 @@ source-data
 .git
 CLAUDE.md
 followups.log
+reports
+weekly_review*.csv
 outcomes*.csv

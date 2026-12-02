@@ -73,9 +73,18 @@ class LeadProcessor:
         self.integrations = integrations
         self.team = team
         self.status_map = StatusMap(settings)
+        if settings.ex_sales_account_manager:
+            am = team.find_account_manager(settings.ex_sales_account_manager)
+            if am is None:
+                names = ", ".join(p.name for p in [*team.account_managers, team.default_account_manager])
+                raise ValueError(f"LEDGERLINE_EX_SALES_ACCOUNT_MANAGER={settings.ex_sales_account_manager!r} is not an "
+                                 f"account manager in the team file ({names})")
+            self.ex_sales_account_manager = am
+        else:
+            self.ex_sales_account_manager = team.default_account_manager
 
     async def process(self, p: LeadProfile, c: Categorization, change: StatusChange | None = None) -> ActionResult:
-        change = change or status_change(p.lead, c, self.settings.sdr_owners)
+        change = change or status_change(p.lead, c, self.settings.sdr_owners, self.settings.protected_statuses)
         if change.status_locked:
             # Not the SDR's lead: its owner is working it. Nothing is sent, created, reassigned or written.
             owner = p.lead.owner or p.lead.hubspot_owner_id
@@ -84,7 +93,16 @@ class LeadProcessor:
                       category=c.category.value, owner=p.lead.owner or None, hubspot_owner_id=p.lead.hubspot_owner_id,
                       reason="owner is not an SDR")
             return result
-        result = ActionResult(hubspot_properties=base_properties(p, c))
+        result = ActionResult(hubspot_properties=base_properties(p, c), status_change=change)
+        try:
+            current = await self._current_lead_props(p)
+        except Exception as e:  # noqa: BLE001 - only used for defaults and idempotency checks
+            current = {}
+            result.errors.append(f"hubspot read: {e}")
+        result.current_properties = current
+        for flag in (P.WEEKLY_REVIEW, P.REVIEWER_AGREED):  # default false, never overwrite a reviewer's answer
+            if current.get(flag) in (None, ""):
+                result.hubspot_properties[flag] = "false"
         try:
             await _HANDLERS[c.category](self, p, c, result)
         except Exception as e:  # noqa: BLE001 - record and still write what we know to HubSpot
@@ -196,9 +214,23 @@ async def send_invitation(
 async def _icp_lead(self: LeadProcessor, p: LeadProfile, c: Categorization, r: ActionResult) -> None:
     lead = p.lead
     ae = self.team.account_executive_for(p.employees, key=lead.email or lead.company)
-    current = await self._current_lead_props(p)
+    current = r.current_properties
     r.hubspot_properties[P.OWNER] = ae.hubspot_owner_id
     r.hubspot_properties[P.BOOKING_URL] = ae.booking_url
+
+    # Invite only when the lead really ends up with this AE, as a Working lead.
+    if not lead.hubspot_lead_id:
+        r.skipped.append(f"invitation not sent: no HubSpot lead to transfer to {ae.name}")
+        return
+    if self.team.account_executive_by_owner(ae.hubspot_owner_id) is None:
+        r.skipped.append(f"invitation not sent: {ae.name} is not an account executive in the team file")
+        return
+    final_status = r.status_change.new_status if r.status_change else ""
+    if final_status != "Working":
+        why = " (protected status)" if r.status_change and r.status_change.status_protected else ""
+        r.skipped.append(f"invitation not sent: status stays {final_status or '(none)'}{why}, not Working")
+        return
+
     company = (p.company_data.name if p.company_data and p.company_data.name else lead.company)
     if await send_invitation(self, lead, ae, company, current, r):
         await self.notify(self.settings.slack_channel_leads,
@@ -215,18 +247,24 @@ async def _non_icp_lead(self: LeadProcessor, p: LeadProfile, c: Categorization, 
 
 @handles(Category.EX_SALES)
 async def _ex_sales(self: LeadProcessor, p: LeadProfile, c: Categorization, r: ActionResult) -> None:
-    am = self.team.account_manager(p.account_manager)
+    # Status "Routed to account manager" is written by `apply_status`.
+    am = self.ex_sales_account_manager
     r.hubspot_properties[P.OWNER] = am.hubspot_owner_id
     r.actions.append(f"hubspot: reassigned to account manager {am.name}")
     summary = p.message_check.summary if p.message_check else "(no message)"
+    customer_am = p.account_manager
+    also = f" (their account manager is {customer_am})" if customer_am and customer_am != am.name else ""
     await self.notify(self.settings.slack_channel_account_management,
-                      f":handshake: {am.name}: your customer {self.describe_lead(p)} used the sales form. {summary}", r)
+                      f":handshake: {am.name}: existing customer {self.describe_lead(p)}{also} used the sales form. "
+                      f"{summary}", r)
 
 
 @handles(Category.EX_SUPPORT)
 async def _ex_support(self: LeadProcessor, p: LeadProfile, c: Categorization, r: ActionResult) -> None:
+    # Status "Routed to support" is written by `apply_status`. The ticket goes to Support in Zendesk; the lead
+    # itself goes to the customer's own account manager.
     lead = p.lead
-    agent = self.team.support_agent_for(lead.email or lead.company)
+    am = self.team.account_manager(p.account_manager)
     ticket = await self.integrations.zendesk.create_ticket(
         subject=f"Support request via sales form: {lead.company or lead.email}",
         body=(f"{lead.message.strip()}\n\n---\nReceived through the website sales form and routed to support "
@@ -238,10 +276,12 @@ async def _ex_support(self: LeadProcessor, p: LeadProfile, c: Categorization, r:
         external_id=lead.hubspot_lead_id or lead.lead_id,
     )
     r.zendesk_ticket_id = str(ticket["id"])
-    r.hubspot_properties.update({P.ZENDESK_TICKET_ID: r.zendesk_ticket_id, P.OWNER: agent.hubspot_owner_id})
-    r.actions += [f"zendesk: ticket {r.zendesk_ticket_id} created", f"hubspot: reassigned to {agent.name} (support)"]
+    r.hubspot_properties.update({P.ZENDESK_TICKET_ID: r.zendesk_ticket_id, P.OWNER: am.hubspot_owner_id})
+    r.actions += [f"zendesk: ticket {r.zendesk_ticket_id} created",
+                  f"hubspot: reassigned to account manager {am.name}"]
     await self.notify(self.settings.slack_channel_support,
-                      f":ticket: Zendesk #{r.zendesk_ticket_id} from {self.describe_lead(p)}, assigned to {agent.name}.", r)
+                      f":ticket: Zendesk #{r.zendesk_ticket_id} from {self.describe_lead(p)}. "
+                      f"Lead routed to support; account manager {am.name}.", r)
 
 
 @handles(Category.REVIEW)

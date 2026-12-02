@@ -211,12 +211,18 @@ class StatusChange(BaseModel):
     reason_changed: bool
     status_locked: bool = False
     """True if the status was kept because the lead's owner is not an SDR."""
+    status_protected: bool = False
+    """True if the status was kept because the initial status is protected (e.g. Nurture)."""
     matches_initial: bool | None
     """True if the category agrees with the lead's earlier status and reason. None if the category implies no status."""
 
 
 # ------------------------------------------------------------------------------------------ step 3: process
 class ActionResult(BaseModel):
+    status_change: StatusChange | None = Field(default=None, exclude=True)
+    current_properties: dict[str, str] = Field(default_factory=dict, exclude=True)
+    """The HubSpot lead's properties before this run (empty if the lead isn't in HubSpot)."""
+    """The status decision for this lead, so handlers can see the status it will end up with."""
     actions: list[str] = Field(default_factory=list)
     """Human-readable log of what was done, e.g. `hubspot: owner -> Nick Ferraro`."""
     hubspot_properties: dict[str, str] = Field(default_factory=dict)

@@ -69,3 +69,25 @@ def test_student_flag_is_no_go_even_with_a_buying_message():
     c = categorize(profile(MessageIntent.PURCHASE, is_student=True))
     assert c.category is Category.NO_GO and c.disqualified_reason == "student"
     assert c.status == "Disqualified" and c.status_reason == "Student or researcher"
+
+
+
+@pytest.mark.parametrize("intent,certainty,extra,expected", [
+    (MessageIntent.PURCHASE, 0.9, {"customer": True}, Category.EX_SALES),
+    (MessageIntent.PURCHASE, 0.9, {}, Category.NO_GO),            # wants to buy, but not a customer
+    (MessageIntent.SUPPORT, 0.9, {"customer": True}, Category.EX_SUPPORT),
+    (MessageIntent.SUPPORT, 0.9, {}, Category.NO_GO),             # support, but not a customer
+    (MessageIntent.PURCHASE, 0.7, {"customer": True}, Category.NO_GO),  # not *over* 0.7
+    (MessageIntent.SUPPORT, 0.5, {}, Category.NO_GO),
+    (MessageIntent.UNCLEAR, 0.9, {}, Category.NO_GO),
+    (None, 0, {}, Category.NO_GO),                                # no message
+    (MessageIntent.PURCHASE, 0.9, {"customer": True, "is_student": True}, Category.NO_GO),
+    (MessageIntent.PURCHASE, 0.9, {"customer": True, "is_competition": True}, Category.NO_GO),
+])
+def test_duplicate_with_clear_purchase_or_support_message_is_routed(intent, certainty, extra, expected):
+    c = categorize(profile(intent, certainty, previous_leads_same_email_recent=1, **extra))
+    assert c.category is expected
+    if expected is Category.NO_GO:
+        assert c.disqualified_reason == "duplicate"
+    else:
+        assert "repeat submission" in c.reasons[0] and c.disqualified_reason is None

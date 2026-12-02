@@ -26,6 +26,9 @@ FOLLOWUP_STOPPED_REASON = "ledgerline_followup_stopped_reason"
 FOLLOWUP_STOPPED_AT = "ledgerline_followup_stopped_at"
 NURTURE_REASON = "ledgerline_nurture_reason"
 HIGH_PRIORITY = "ledgerline_high_priority"
+# Weekly review of NO-GO leads: picked for the sample / a reviewer agreed with the disqualification. Default false.
+WEEKLY_REVIEW = "ledgerline_weekly_review"
+REVIEWER_AGREED = "ledgerline_reviewer_agreed"
 MANUAL_REVIEW = "ledgerline_manual_review"
 DISQUALIFIED = "ledgerline_disqualified"
 DISQUALIFIED_REASON = "ledgerline_disqualified_reason"
@@ -41,5 +44,5 @@ ALL = [
     PREVIOUS_LEADS_COUNT, MESSAGE_INTENT, MESSAGE_CERTAINTY, CALL_INVITED, LAST_INVITATION_EMAIL_SENT_AT,
     INVITATION_EMAILS_SENT, BOOKING_URL, ZENDESK_TICKET_ID, MEETING_ID, FOLLOWUPS_SENT, LAST_FOLLOWUP_SENT_AT,
     FOLLOWUP_STOPPED_REASON, FOLLOWUP_STOPPED_AT, NURTURE_REASON, HIGH_PRIORITY, MANUAL_REVIEW, DISQUALIFIED,
-    DISQUALIFIED_REASON, CALL_SCHEDULED_AT, CALL_HAPPENED_AT, CALL_SUCCESSFUL, OWNER,
+    DISQUALIFIED_REASON, CALL_SCHEDULED_AT, CALL_HAPPENED_AT, CALL_SUCCESSFUL, WEEKLY_REVIEW, REVIEWER_AGREED, OWNER,
 ]

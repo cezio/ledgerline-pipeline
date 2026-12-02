@@ -1,4 +1,4 @@
-# Ledgerline: run the invitation follow-up job every 4 hours.
+# Ledgerline scheduled jobs: invitation follow-ups every 4 hours, and the weekly NO-GO review on Mondays.
 #
 # Install for the user that runs Docker (merging with any existing crontab):
 #   (crontab -l 2>/dev/null; cat docker/crontab) | crontab -
@@ -15,3 +15,6 @@ PATH=/usr/local/bin:/usr/bin:/bin
 LEDGERLINE_DIR=/media/storage/a/home/cezio/Private/projects/pasturemap/files/aiaiai/ledgerline-data-room
 
 0 */4 * * * cd "$LEDGERLINE_DIR" && flock -n /tmp/ledgerline-followups.lock docker compose --profile jobs run --rm --no-deps followups >> "$LEDGERLINE_DIR/followups.log" 2>&1
+
+# Weekly review sample of NO-GO leads: Mondays at 07:00. Output: reports/weekly_review.csv (overwritten weekly).
+0 7 * * 1 cd "$LEDGERLINE_DIR" && mkdir -p reports && flock -n /tmp/ledgerline-weekly-review.lock env LEDGERLINE_UID=$(id -u) LEDGERLINE_GID=$(id -g) docker compose --profile jobs run --rm --no-deps weekly_disqualified >> "$LEDGERLINE_DIR/weekly_review.log" 2>&1

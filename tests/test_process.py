@@ -1,3 +1,5 @@
+import pytest
+
 from ledgerline_pipeline.integrations import hubspot_props as P
 from ledgerline_pipeline.models import Category
 
@@ -50,7 +52,8 @@ async def test_existing_customer_support_creates_zendesk_ticket(pipeline, integr
     props = fake.leads[lid]["properties"]
     assert props[P.ZENDESK_TICKET_ID] == str(ticket["id"])
     assert props[P.STRIPE_CUSTOMER_ID] == "cus_C1051" and props[P.QUICKBOOKS_CUSTOMER_ID] == "1051"
-    assert team.owner_name(props[P.OWNER]) in {a.name for a in team.support_agents}
+    assert props[P.OWNER] == "2003"  # the customer's own account manager, Maria Yardley
+    assert props["hs_pipeline_stage"] == "Routed to support" and props[P.DISQUALIFIED] == "false"
     assert not fake.emails_sent
 
 
@@ -59,8 +62,11 @@ async def test_existing_customer_sales_goes_to_account_manager(pipeline, integra
                        message="We want to add 5 more seats and the reporting add-on")
     out = await run(pipeline, integrations, lid)
     assert out.categorization.category is Category.EX_SALES
-    assert fake.leads[lid]["properties"][P.OWNER] == "2003"  # Maria Yardley
-    assert "Maria Yardley" in fake.slack_messages[0]["text"]
+    props = fake.leads[lid]["properties"]
+    assert props[P.OWNER] == "2000"  # the configured EX-SALES account manager (default: Daniel Banerjee)
+    assert props["hs_pipeline_stage"] == "Routed to account manager"
+    assert "Daniel Banerjee" in fake.slack_messages[0]["text"]
+    assert "Maria Yardley" in fake.slack_messages[0]["text"]  # the customer's own AM is mentioned
 
 
 async def test_non_icp_and_review_flags(pipeline, integrations, fake):
@@ -97,3 +103,23 @@ async def test_slack_failure_does_not_stop_processing(pipeline, integrations, fa
     out = await run(pipeline, integrations, lid)
     assert fake.emails_sent and fake.leads[lid]["properties"][P.CALL_INVITED] == "true"
     assert any("slack" in e for e in out.result.errors)
+
+
+@pytest.mark.parametrize("configured,owner_id", [("Nadia Sinclair", "2001"), ("2004", "2004"), ("", "2000")])
+async def test_ex_sales_account_manager_is_configurable(settings, integrations, fake, team, configured, owner_id):
+    from ledgerline_pipeline.pipeline import LeadPipeline
+
+    pipe = LeadPipeline.from_settings(settings.model_copy(update={"ex_sales_account_manager": configured}),
+                                      integrations, team)
+    lid = hubspot_lead(fake, email="anika.moreau@stanhopelegal.example", company="Stanhope Legal",
+                       message="We want to add 5 more seats")
+    await run(pipe, integrations, lid)
+    assert fake.leads[lid]["properties"][P.OWNER] == owner_id
+
+
+def test_unknown_ex_sales_account_manager_fails_at_start(settings, integrations, team):
+    from ledgerline_pipeline.pipeline import LeadPipeline
+
+    with pytest.raises(ValueError, match="not an account manager"):
+        LeadPipeline.from_settings(settings.model_copy(update={"ex_sales_account_manager": "Nobody"}),
+                                   integrations, team)
