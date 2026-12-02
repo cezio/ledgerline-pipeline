@@ -1,0 +1,41 @@
+# Customer stories used in follow-up 1, by firm type. Firm types are the industries from the ICP rules.
+# Each story is a published customer story from marketing/blog_posts.csv; `summary` is written to read as
+# one sentence inside the email. The URLs are PLACEHOLDERS: replace them with the live blog URLs.
+# Point LEDGERLINE_FOLLOWUPS_FILE at your own copy to change them.
+
+[stories.architecture_practice]
+firm_type = "architecture practice"
+title = "How a 30-Person Architecture Practice Cut DSO from 58 to 31 Days"
+summary = "a 30-person architecture practice moved to milestone billing and portal payments, and the time it takes them to get paid went from 58 days to 31"
+url = "https://www.ledgerline.com/blog/BP117"
+
+[stories.engineering_consultancy]
+firm_type = "engineering consultancy"
+title = "An Engineering Consultancy Moves 140 Clients onto Retainers"
+summary = "an engineering consultancy moved 140 clients from ad hoc hourly invoices onto retainers over six months, and wrote up what they would do differently"
+url = "https://www.ledgerline.com/blog/BP118"
+
+[stories.consultancy]
+firm_type = "consultancy"
+title = "An Engineering Consultancy Moves 140 Clients onto Retainers"
+summary = "a consultancy moved 140 clients from ad hoc hourly invoices onto retainers over six months, and wrote up what they would do differently"
+url = "https://www.ledgerline.com/blog/BP118"
+
+[stories.law_firm]
+firm_type = "law firm"
+title = "A 12-Person Law Firm Replaces Three Tools with One"
+summary = "a 12-person law firm brought invoicing, payment collection and client statements into one place, and their billing day went from two days to half a day"
+url = "https://www.ledgerline.com/blog/BP146"
+
+[stories.agency]
+firm_type = "agency"
+title = "How a Marketing Agency Stopped Writing Off 6% of Billings"
+summary = "a marketing agency used approval rules and automatic reminders to bring write-offs down from 6% of billings to under 1% in a year"
+url = "https://www.ledgerline.com/blog/BP147"
+
+# Accounting firms and anything we can't classify.
+[stories.default]
+firm_type = "firm"
+title = "A 12-Person Law Firm Replaces Three Tools with One"
+summary = "a 12-person professional services firm brought invoicing, payment collection and client statements into one place, and their billing day went from two days to half a day"
+url = "https://www.ledgerline.com/blog/BP146"

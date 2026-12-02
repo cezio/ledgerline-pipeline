@@ -1,0 +1,223 @@
+"""Step 3 - process: act on the category through the integrations.
+
+| Category      | Action                                                                                 |
+|---------------|----------------------------------------------------------------------------------------|
+| ICP-LEAD      | AE chosen by company size sends the demo invitation (HubSpot transactional email)      |
+| NON-ICP LEAD  | manual review, high priority                                                           |
+| EX-SALES      | reassigned to the customer's account manager                                           |
+| EX-SUPPORT    | Zendesk ticket created, ticket ID written to the lead, reassigned to a support agent   |
+| REVIEW        | manual review, normal priority                                                         |
+| NO-GO LEAD    | disqualified with a reason                                                             |
+
+Every category also writes the describe/categorize results to the HubSpot lead. Each handler is
+registered with `@handles(Category...)`, so a category's behaviour can be swapped in one place.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
+
+from ...config import Settings
+from ...integrations import Integrations
+from ...integrations import hubspot_props as P
+from ...models import ActionResult, Categorization, Category, IcpTier, Lead, LeadProfile
+from ...team import AccountExecutive, Team
+
+log = logging.getLogger(__name__)
+
+Handler = Callable[["LeadProcessor", LeadProfile, Categorization, ActionResult], Awaitable[None]]
+_HANDLERS: dict[Category, Handler] = {}
+
+
+def handles(category: Category) -> Callable[[Handler], Handler]:
+    def deco(fn: Handler) -> Handler:
+        _HANDLERS[category] = fn
+        return fn
+
+    return deco
+
+
+def _bool(v: bool) -> str:
+    return "true" if v else "false"
+
+
+def _now() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def base_properties(p: LeadProfile, c: Categorization) -> dict[str, str]:
+    """Describe/categorize results, written for every category."""
+    props = {
+        P.CATEGORY: c.category.value,
+        P.CATEGORY_REASONS: "; ".join(c.reasons),
+        P.EXISTING_CUSTOMER_ID: p.existing_customer_id,
+        P.STRIPE_CUSTOMER_ID: (m.customer_id if (m := p.match_for("stripe")) else ""),
+        P.QUICKBOOKS_CUSTOMER_ID: (m.customer_id if (m := p.match_for("quickbooks")) else ""),
+        P.ICP_MATCH: _bool(p.icp.tier is IcpTier.MATCH),
+        P.PREVIOUS_LEADS_COUNT: str(p.previous_leads_count),
+    }
+    if p.message_check:
+        props[P.MESSAGE_INTENT] = p.message_check.intent.value
+        props[P.MESSAGE_CERTAINTY] = f"{p.message_check.certainty:.2f}"
+    return props
+
+
+class LeadProcessor:
+    def __init__(self, settings: Settings, integrations: Integrations, team: Team):
+        self.settings = settings
+        self.integrations = integrations
+        self.team = team
+
+    async def process(self, p: LeadProfile, c: Categorization) -> ActionResult:
+        result = ActionResult(hubspot_properties=base_properties(p, c))
+        try:
+            await _HANDLERS[c.category](self, p, c, result)
+        except Exception as e:  # noqa: BLE001 - record and still write what we know to HubSpot
+            log.exception("handler for %s failed on %s", c.category, p.lead.lead_id)
+            result.errors.append(f"{c.category.value} handler: {e}")
+        await self.write_lead(p.lead.hubspot_lead_id, result)
+        return result
+
+    # ------------------------------------------------------------------ helpers
+    async def write_lead(self, hubspot_lead_id: str | None, result: ActionResult) -> None:
+        if not hubspot_lead_id:
+            result.skipped.append("hubspot: lead has no HubSpot lead ID, properties not written")
+            return
+        try:
+            await self.integrations.hubspot.update_lead(hubspot_lead_id, result.hubspot_properties)
+            result.actions.append(f"hubspot: updated lead {hubspot_lead_id}")
+        except Exception as e:  # noqa: BLE001
+            result.errors.append(f"hubspot update: {e}")
+
+    async def _current_lead_props(self, p: LeadProfile) -> dict[str, str]:
+        if not p.lead.hubspot_lead_id:
+            return {}
+        lead = await self.integrations.hubspot.get_lead(p.lead.hubspot_lead_id)
+        return {k: v for k, v in (lead.get("properties") or {}).items() if v is not None}
+
+    async def notify(self, channel: str, text: str, result: ActionResult) -> None:
+        try:
+            await self.integrations.slack.post_message(channel, text)
+            result.actions.append(f"slack: posted to {channel}")
+        except Exception as e:  # noqa: BLE001 - a missed notification must not undo the routing
+            result.errors.append(f"slack: {e}")
+
+    @staticmethod
+    def describe_lead(p: LeadProfile) -> str:
+        lead = p.lead
+        who = " ".join(x for x in (lead.first_name, lead.last_name) if x) or lead.email
+        company = (p.company_data.name if p.company_data and p.company_data.name else lead.company) or "unknown company"
+        return f"{who} <{lead.email}> at {company}"
+
+
+# ====================================================================================== handlers
+INVITATION_FIELDS = (P.CALL_INVITED, P.LAST_INVITATION_EMAIL_SENT_AT, P.INVITATION_EMAILS_SENT)
+"""If any of these is set on the lead, an invitation already went out."""
+
+
+def already_invited(current: dict[str, str]) -> bool:
+    return any(current.get(f) not in (None, "", "false", "0") for f in INVITATION_FIELDS)
+
+
+async def send_invitation(
+    self: LeadProcessor, lead: Lead, ae: AccountExecutive, company: str, current: dict[str, str], r: ActionResult
+) -> bool:
+    """The demo invitation email from `ae` ("Reply to demo request", docs/templates/sdr.md). False if not sent."""
+    if already_invited(current):
+        r.skipped.append("invitation already sent earlier, not sending again")
+        return False
+    if not self.settings.hubspot_invite_email_id and self.settings.transport_mode == "http":
+        r.skipped.append("LEDGERLINE_HUBSPOT_INVITE_EMAIL_ID not set, invitation not sent")
+        return False
+    await self.integrations.hubspot.send_transactional_email(
+        self.settings.hubspot_invite_email_id,
+        to=lead.email,
+        from_email=ae.email,
+        reply_to=[ae.email],
+        send_id=f"invite-{lead.hubspot_lead_id or lead.lead_id}",  # HubSpot rejects a repeated sendId
+        custom_properties={
+            "first_name": lead.first_name or "there",
+            "company": company,
+            "sender_name": ae.name,
+            "calendar_link": ae.booking_url,
+        },
+    )
+    sent = int(current.get(P.INVITATION_EMAILS_SENT) or 0) + 1
+    r.hubspot_properties.update({
+        P.OWNER: ae.hubspot_owner_id,
+        P.BOOKING_URL: ae.booking_url,
+        P.CALL_INVITED: "true",
+        P.INVITATION_EMAILS_SENT: str(sent),
+        P.LAST_INVITATION_EMAIL_SENT_AT: _now(),
+    })
+    r.invited_by = ae.name
+    r.actions.append(f"email: demo invitation sent from {ae.name}")
+    return True
+
+
+@handles(Category.ICP_LEAD)
+async def _icp_lead(self: LeadProcessor, p: LeadProfile, c: Categorization, r: ActionResult) -> None:
+    lead = p.lead
+    ae = self.team.account_executive_for(p.employees, key=lead.email or lead.company)
+    current = await self._current_lead_props(p)
+    r.hubspot_properties[P.OWNER] = ae.hubspot_owner_id
+    r.hubspot_properties[P.BOOKING_URL] = ae.booking_url
+    company = (p.company_data.name if p.company_data and p.company_data.name else lead.company)
+    if await send_invitation(self, lead, ae, company, current, r):
+        await self.notify(self.settings.slack_channel_leads,
+                          f":calendar: ICP lead {self.describe_lead(p)} invited to a call by {ae.name}.", r)
+
+
+@handles(Category.NON_ICP_LEAD)
+async def _non_icp_lead(self: LeadProcessor, p: LeadProfile, c: Categorization, r: ActionResult) -> None:
+    r.hubspot_properties.update({P.MANUAL_REVIEW: "true", P.HIGH_PRIORITY: "true"})
+    r.actions.append("marked for manual review (high priority)")
+    await self.notify(self.settings.slack_channel_leads,
+                      f":eyes: High-priority review: {self.describe_lead(p)}. {'; '.join(c.reasons)}", r)
+
+
+@handles(Category.EX_SALES)
+async def _ex_sales(self: LeadProcessor, p: LeadProfile, c: Categorization, r: ActionResult) -> None:
+    am = self.team.account_manager(p.account_manager)
+    r.hubspot_properties[P.OWNER] = am.hubspot_owner_id
+    r.actions.append(f"hubspot: reassigned to account manager {am.name}")
+    summary = p.message_check.summary if p.message_check else "(no message)"
+    await self.notify(self.settings.slack_channel_account_management,
+                      f":handshake: {am.name}: your customer {self.describe_lead(p)} used the sales form. {summary}", r)
+
+
+@handles(Category.EX_SUPPORT)
+async def _ex_support(self: LeadProcessor, p: LeadProfile, c: Categorization, r: ActionResult) -> None:
+    lead = p.lead
+    agent = self.team.support_agent_for(lead.email or lead.company)
+    ticket = await self.integrations.zendesk.create_ticket(
+        subject=f"Support request via sales form: {lead.company or lead.email}",
+        body=(f"{lead.message.strip()}\n\n---\nReceived through the website sales form and routed to support "
+              f"automatically.\nCustomer match: {p.existing_customer_id}"),
+        requester_name=" ".join(x for x in (lead.first_name, lead.last_name) if x),
+        requester_email=lead.email,
+        priority="normal",
+        tags=["sales_form", "ledgerline_pipeline"],
+        external_id=lead.hubspot_lead_id or lead.lead_id,
+    )
+    r.zendesk_ticket_id = str(ticket["id"])
+    r.hubspot_properties.update({P.ZENDESK_TICKET_ID: r.zendesk_ticket_id, P.OWNER: agent.hubspot_owner_id})
+    r.actions += [f"zendesk: ticket {r.zendesk_ticket_id} created", f"hubspot: reassigned to {agent.name} (support)"]
+    await self.notify(self.settings.slack_channel_support,
+                      f":ticket: Zendesk #{r.zendesk_ticket_id} from {self.describe_lead(p)}, assigned to {agent.name}.", r)
+
+
+@handles(Category.REVIEW)
+async def _review(self: LeadProcessor, p: LeadProfile, c: Categorization, r: ActionResult) -> None:
+    r.hubspot_properties.update({P.MANUAL_REVIEW: "true", P.HIGH_PRIORITY: "false"})
+    r.actions.append("marked for manual review")
+    await self.notify(self.settings.slack_channel_leads,
+                      f":mag: Review: {self.describe_lead(p)}. {'; '.join(c.reasons)}", r)
+
+
+@handles(Category.NO_GO)
+async def _no_go(self: LeadProcessor, p: LeadProfile, c: Categorization, r: ActionResult) -> None:
+    r.hubspot_properties.update({P.DISQUALIFIED: "true", P.DISQUALIFIED_REASON: c.disqualified_reason or ""})
+    r.actions.append(f"disqualified: {c.disqualified_reason}")

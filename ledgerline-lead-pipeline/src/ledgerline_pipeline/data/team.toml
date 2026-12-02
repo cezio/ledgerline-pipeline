@@ -1,0 +1,97 @@
+# Who leads are routed to. Names match people/employees.csv and the account_manager column in customers.csv.
+# Bundled default; point LEDGERLINE_TEAM_FILE at your own copy to change it.
+# hubspot_owner_id and booking_url are PLACEHOLDERS: replace them with the real HubSpot owner IDs and each
+# AE's HubSpot Meetings link before running with LEDGERLINE_TRANSPORT_MODE=http.
+
+# Account executives. Sales playbook: companies under 200 staff go to Nick or Leila, 200 and over to Owen or Grace.
+[[account_executives]]
+name = "Nick Ferraro"
+email = "nick.ferraro@ledgerline.com"
+hubspot_owner_id = "1001"
+booking_url = "https://meetings.hubspot.com/nick-ferraro"
+segment = "smb"
+
+[[account_executives]]
+name = "Leila Haddad"
+email = "leila.haddad@ledgerline.com"
+hubspot_owner_id = "1002"
+booking_url = "https://meetings.hubspot.com/leila-haddad"
+segment = "smb"
+
+[[account_executives]]
+name = "Owen Castellano"
+email = "owen.castellano@ledgerline.com"
+hubspot_owner_id = "1003"
+booking_url = "https://meetings.hubspot.com/owen-castellano"
+segment = "mid_market"
+
+[[account_executives]]
+name = "Grace Mbeki"
+email = "grace.mbeki@ledgerline.com"
+hubspot_owner_id = "1004"
+booking_url = "https://meetings.hubspot.com/grace-mbeki"
+segment = "mid_market"
+
+# Account managers (Customer Success). Existing customers are routed to the AM named in customers.csv.
+[[account_managers]]
+name = "Nadia Sinclair"
+email = "nadia.sinclair@ledgerline.com"
+hubspot_owner_id = "2001"
+
+[[account_managers]]
+name = "Nadia Upton"
+email = "nadia.upton@ledgerline.com"
+hubspot_owner_id = "2002"
+
+[[account_managers]]
+name = "Maria Yardley"
+email = "maria.yardley@ledgerline.com"
+hubspot_owner_id = "2003"
+
+[[account_managers]]
+name = "Hannah Drummond"
+email = "hannah.drummond@ledgerline.com"
+hubspot_owner_id = "2004"
+
+# Fallback when a customer's AM is unknown or has left.
+[default_account_manager]
+name = "Daniel Banerjee"
+email = "daniel.banerjee@ledgerline.com"
+hubspot_owner_id = "2000"
+
+# Support agents who take leads that turned out to be support requests.
+[[support_agents]]
+name = "Harriet Hume"
+email = "harriet.hume@ledgerline.com"
+hubspot_owner_id = "3001"
+
+[[support_agents]]
+name = "Ethan Finch"
+email = "ethan.finch@ledgerline.com"
+hubspot_owner_id = "3002"
+
+[[support_agents]]
+name = "Nico Thackeray"
+email = "nico.thackeray@ledgerline.com"
+hubspot_owner_id = "3003"
+
+# From marketing/competitor_battlecards.md.
+[[competitors]]
+name = "Billwright"
+domains = ["billwright.com", "billwright.example"]
+
+[[competitors]]
+name = "Retainly"
+domains = ["retainly.com", "retainly.example"]
+
+[[competitors]]
+name = "Practico"
+domains = ["practico.com", "practico.example"]
+
+[[competitors]]
+name = "Tallyfirm"
+domains = ["tallyfirm.co.uk", "tallyfirm.example"]
+
+[[competitors]]
+name = "FeeLedger"
+domains = ["feeledger.com", "feeledger.ai", "feeledger.example"]

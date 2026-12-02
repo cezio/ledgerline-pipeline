@@ -1,0 +1,366 @@
+# Ledgerline lead pipeline
+
+Takes every new lead through three steps: **describe** (what do we know about it), **categorize** (what is
+it) and **process** (act on it). Integrations are HubSpot, Stripe, QuickBooks, Zendesk and Slack.
+
+By default everything runs offline: the integrations use an in-memory fake backend and the LLM step uses a
+local heuristic model.
+
+## Quick start
+
+```bash
+uv sync
+uv run pytest
+
+# Dry run (describe + categorize only) on a CSV with the sales/leads.csv columns
+uv run ledgerline classify ../sales/leads.csv --data-dir .. --since 2026-08-01 --until 2026-10-31 -o outcomes.csv
+
+# Also run step 3 (emails, tickets, Slack, HubSpot writes). Asks for confirmation against real APIs.
+uv run ledgerline classify ../sales/leads.csv --data-dir .. --limit 20 --execute
+
+# One message, no actions
+uv run ledgerline classify-message "SSO broke and nobody can log in" --email x@oakfielddigital.example --data-dir ..
+
+# One HubSpot lead, exactly as the webhook would process it
+uv run ledgerline process-hubspot-lead 123456
+
+# Webhook server on :8000 (OpenAPI docs at /docs)
+uv run ledgerline serve
+```
+
+`LEDGERLINE_DATA_DIR` (or `--data-dir`) points at the data room. It enables the CSV sources (customers,
+contacts, lead history, tickets) and seeds the mock integrations, so matching behaves like production.
+
+## Before going live
+
+Everything runs on mocks until `.env` says otherwise. Work through these in order. The steps marked
+**check** are assumptions made without access to the real accounts.
+
+### 1. HubSpot
+
+- [ ] Create a private app and put its token in `LEDGERLINE_HUBSPOT_TOKEN`. It needs:
+  - read/write on leads,
+  - read on contacts and companies,
+  - write on meetings,
+  - transactional email.
+- [ ] Create the custom lead properties listed under [HubSpot setup](#hubspot-setup). Without them every
+  lead update fails.
+- [ ] **Check** the lead status property and its values. The defaults assume the status is in
+  `hs_pipeline_stage`, with `Working` and `Nurture` as values. For a pipeline stage, HubSpot stores the stage's
+  internal ID, not its label. Set `LEDGERLINE_HUBSPOT_LEAD_STATUS_PROPERTY`,
+  `LEDGERLINE_HUBSPOT_LEAD_WORKING_STATUS` and `LEDGERLINE_HUBSPOT_LEAD_NURTURE_STATUS`.
+- [ ] **Check** that the lead object type is `0-136` in your portal. The webhook handler filters on it.
+- [ ] Make sure the account has the transactional email add-on. Then create four transactional emails:
+  - the invitation, from "Reply to demo request" in `docs/templates/sdr.md` → `LEDGERLINE_HUBSPOT_INVITE_EMAIL_ID`;
+  - the three follow-ups in `docs/followup_emails.md` → `LEDGERLINE_HUBSPOT_FOLLOWUP_EMAIL_IDS` (in order).
+- [ ] Subscribe the app's webhook to:
+  - lead `object.creation`;
+  - lead `object.propertyChange` on the status property and `hubspot_owner_id`.
+
+  Point it at `https://<your host>/webhooks/hubspot` and put the app's client secret in
+  `LEDGERLINE_HUBSPOT_CLIENT_SECRET`.
+- [ ] Connect each AE's inbox to HubSpot. If you don't, replies aren't logged, and the follow-ups won't stop
+  when a lead replies.
+- [ ] Give each AE a HubSpot Meetings booking link.
+
+### 2. Team and content files
+
+- [ ] Copy `src/ledgerline_pipeline/data/team.toml` and fill in the **real HubSpot owner IDs**, emails and
+  booking links. The bundled ones are placeholders. Point `LEDGERLINE_TEAM_FILE` at the copy.
+- [ ] Check that account manager names match the `account_manager` column in `customers.csv`. Leads from a
+  customer whose AM isn't listed go to the default (Daniel Banerjee).
+- [ ] Copy `src/ledgerline_pipeline/data/followups.toml` and replace the placeholder blog URLs with the live
+  ones. Point `LEDGERLINE_FOLLOWUPS_FILE` at the copy.
+- [ ] Set `LEDGERLINE_HOLIDAYS` for the coming year.
+
+### 3. Other integrations
+
+- [ ] **Stripe:** a restricted key that can read customers and subscriptions goes in
+  `LEDGERLINE_STRIPE_API_KEY`. For the webhook, also set `LEDGERLINE_STRIPE_WEBHOOK_SECRET`.
+- [ ] **QuickBooks:** set the production base URL (`https://quickbooks.api.intuit.com`), the realm ID and an
+  OAuth access token. QuickBooks access tokens expire after an hour, and **this project doesn't refresh them
+  yet**. Until a refresh step is added, either keep the token fresh from outside or remove `quickbooks` from
+  `LEDGERLINE_CUSTOMER_MATCHERS`.
+- [ ] **Zendesk:** set the subdomain URL, an agent email and an API token. The agent must be able to create
+  tickets and search them.
+- [ ] **Slack:** create a bot with `chat:write`, set `LEDGERLINE_SLACK_BOT_TOKEN`, and invite the bot to
+  `#inbound-leads`, `#account-management` and `#support-escalations` (or the channels you set).
+- [ ] **Customer CSV matcher:** `customers.csv` is an export, so it goes stale. Either refresh the mounted data
+  room regularly, or remove `csv` from `LEDGERLINE_CUSTOMER_MATCHERS` and rely on HubSpot, Stripe and QuickBooks.
+
+### 4. LLM
+
+- [ ] Set `LEDGERLINE_LLM_MODE=anthropic` and `LEDGERLINE_LLM_API_KEY`.
+- [ ] Check the classification on a sample before trusting it:
+  `uv run ledgerline classify ../sales/leads.csv --data-dir .. --with-message --limit 20 --llm anthropic`.
+  Compare the categories with what a person would decide.
+
+### 5. Web service
+
+- [ ] Set all three webhook secrets: `LEDGERLINE_HUBSPOT_CLIENT_SECRET`, `LEDGERLINE_STRIPE_WEBHOOK_SECRET` and
+  `LEDGERLINE_FORM_WEBHOOK_TOKEN`. While one is unset, that check is skipped.
+- [ ] Serve it over HTTPS behind a proxy. Make sure the request URL the app sees is the public URL, or
+  HubSpot signature checks fail.
+- [ ] Set `LEDGERLINE_WEB_PORT` if 8000 is taken on the host.
+
+### 6. Switch on, carefully
+
+- [ ] Set `LEDGERLINE_TRANSPORT_MODE=http`.
+- [ ] Dry runs first. These read from the real APIs but send nothing:
+  - `uv run ledgerline classify ... --limit 20` (no `--execute`)
+  - `uv run ledgerline follow-ups` (no `--execute`)
+- [ ] Run one test lead end to end: create it in HubSpot with your own email address, then run
+  `uv run ledgerline process-hubspot-lead <id>`. Check:
+  - the lead's properties,
+  - the email you receive,
+  - the Slack post,
+  - for a support message, the Zendesk ticket.
+- [ ] Start the web service: `docker compose up -d --build`. Then watch the first few real leads in the logs.
+
+### 7. Follow-up schedule
+
+- [ ] Edit `LEDGERLINE_DIR` in `docker/crontab` to the project's path on the server.
+- [ ] Decide on sending hours. `0 */4 * * *` also runs at midnight and 4am. For working hours only, use
+  `0 8-20/4 * * 1-5`. Times are the server's time zone.
+- [ ] Install it: `(crontab -l 2>/dev/null; cat docker/crontab) | crontab -`. After the first run, check
+  `followups.log`.
+
+## The pipeline
+
+### 1. Describe (`pipeline/steps/describe.py`)
+
+All sources run concurrently. A source that fails is recorded in `profile.errors`, and the lead is still
+described from the others.
+
+| Field | How |
+|---|---|
+| `existing_customer_id` | Every enabled **customer matcher** runs in parallel. All hits are kept, as `backend/customer_id`, `;`-separated (e.g. `hubspot/C1051;stripe/cus_C1051;quickbooks/1051;csv/C1051`). |
+| `previous_leads_count` | Earlier leads in `sales/leads.csv` with the same email, business email domain or company name. |
+| duplicate | An earlier lead from the same email within `LEDGERLINE_DUPLICATE_WINDOW_DAYS` (30). |
+| `company_data` | Only if **not** an existing customer: HubSpot company record by domain, then by name (name, domain, city, country, industry, employees). |
+| `is_no_company` | No company lookup result and no real company name on the form. |
+| `is_personal_email` | Email domain is on the personal list (gmail, outlook, disposable...) **and** the address has no support tickets. |
+| `is_competition` | Company or domain matches a competitor from `team.toml` (from the battlecards), or the message reads as competitor research with certainty ≥ 0.8. |
+| `message_with_support` | The LLM check (Claude Haiku by default) of the message: `support:0.85` or `vendor_pitch:0.90` when it reads that way. The full intent (purchase, spam, student, competitor, unclear) and certainty are kept too. |
+| ICP | The `docs/icp.md` criteria, using company lookup data first and form data second. |
+
+Customer matchers are pluggable (`pipeline/sources/customers.py`): `hubspot` (company with lifecycle stage
+customer), `stripe` (active subscription, by email then domain), `quickbooks` (active customer by name) and
+`csv` (`customers.csv` + `contacts.csv`). Pick them with `LEDGERLINE_CUSTOMER_MATCHERS`. To add one, register a
+factory with `@register_matcher("name")`.
+
+### 2. Categorize (`pipeline/steps/categorize.py`)
+
+These are pure rules with no I/O, checked in this order:
+
+| Category | When |
+|---|---|
+| **NO-GO LEAD** | junk, duplicate, competition, or the message is spam / vendor pitch / student / competitor with certainty ≥ 0.7. `disqualified_reason` says which. |
+| **EX-SUPPORT** | existing customer and the message is a support request (certainty ≥ 0.6) |
+| **EX-SALES** | existing customer, anything else (upgrade, downgrade, seats, features, or no message) |
+| **ICP-LEAD** | matches the ICP, business email, real company, and the message wants to buy (or there is no message) |
+| **NON-ICP LEAD** | outside the ICP, but a real company with a business email whose message wants to buy |
+| **REVIEW** | everything else: a vague message, a support request with no matching customer, a weak existing-customer support signal, a personal email... |
+
+### 3. Process (`pipeline/steps/process.py`)
+
+| Category | Action |
+|---|---|
+| ICP-LEAD | The AE is picked by company size, following the sales playbook: under 200 staff goes to Nick or Leila, 200 and over to Owen or Grace. The same lead always gets the same AE. The AE sends the demo invitation (`sdr.md` "Reply to demo request") through the HubSpot transactional email API. The lead is assigned to that AE, the invitation fields are set, and a post goes to Slack `#inbound-leads`. It is never sent twice to the same lead. |
+| NON-ICP LEAD | Manual review, high priority; Slack `#inbound-leads` |
+| EX-SALES | Reassigned in HubSpot to the customer's account manager (from `customers.csv` or the HubSpot company owner); Slack `#account-management` |
+| EX-SUPPORT | A Zendesk ticket is created and its ID written to the lead, which is reassigned to a support agent; Slack `#support-escalations` |
+| REVIEW | Manual review, normal priority; Slack `#inbound-leads` |
+| NO-GO LEAD | Disqualified with the reason |
+
+Every category also writes the describe/categorize results to the HubSpot lead. A failed Slack post or
+email is recorded in `result.errors` and doesn't stop the HubSpot update. Handlers are registered per
+category with `@handles(Category.X)`.
+
+### Lead updates (`pipeline/steps/lead_updates.py`)
+
+When an AE picks up a lead in HubSpot, the update webhook checks three conditions:
+- The lead's status is **Working**.
+- Its owner is one of the **account executives** in `team.toml`.
+- **None of the invitation fields is set** (`call_invited`, `last_invitation_email_sent_at`,
+  `invitation_emails_sent`).
+
+If all three hold, the pipeline runs the ICP invitation workflow for that AE:
+1. It sends the demo invitation email from the owner (the AE isn't re-picked by size).
+2. It creates a HubSpot **meeting** owned by the AE, with the booking link, linked to the lead and its contact.
+3. It sets the invitation fields and `ledgerline_meeting_id`.
+4. It posts to Slack.
+
+Notes:
+- The meeting is created only after the email succeeds, so a failed send leaves no orphan meeting.
+- The pipeline's own HubSpot writes also trigger update events. They do nothing, because the invitation
+  fields are already set.
+- HubSpot sends one event per changed property. A per-lead lock stops a status change and an owner change
+  that arrive together from both inviting, and the email's `sendId` blocks a repeat send across instances.
+- The status property and its Working value are settings: `LEDGERLINE_HUBSPOT_LEAD_STATUS_PROPERTY`
+  (default `hs_pipeline_stage`) and `LEDGERLINE_HUBSPOT_LEAD_WORKING_STATUS` (default `Working`). For a
+  pipeline stage, use the stage's internal ID.
+
+To run the check for one lead by hand: `uv run ledgerline handle-lead-update <lead id>`.
+
+### Invitation follow-ups (`pipeline/followups.py`)
+
+`uv run ledgerline follow-ups` is a dry run that lists what is due. Add `--execute` to send. Run it once a
+day, from cron or a scheduler. It picks up every lead that is **Working**, has an invitation date
+(`ledgerline_last_invitation_email_sent_at`) and hasn't had its sequence stopped.
+
+| Step | When | Email |
+|---|---|---|
+| Follow-up 1 | 2 working days after the invitation | A published customer story for their firm type (from `data/followups.toml`) |
+| Follow-up 2 | 3 working days after follow-up 1 | Another time, or a recorded walkthrough instead of a call |
+| Follow-up 3 | On or after day 10 (and at least 2 working days after follow-up 2) | A short open-door note |
+| Nurture | 3 working days after follow-up 3 | None. Status set to nurture, `ledgerline_nurture_reason = no response`. Not disqualified. |
+
+The copy is in `docs/followup_emails.md`. It has no deadlines, no "last chance" and no prices. Each email is
+sent from the lead's AE, with replies going to the AE.
+
+**Stopping.** Before each step, the sequence stops for good (`ledgerline_followup_stopped_reason`) if, since
+the invitation:
+- the contact **replied**: a date in `hs_sales_email_last_replied`;
+- the contact **booked**: a date in `engagements_last_meeting_booked`, or `ledgerline_call_scheduled_at` /
+  `call_happened_at` set on the lead;
+- the contact **opened a support ticket**: a Zendesk search by requester email.
+
+The lead's AE gets a Slack note. The contact properties checked are settings, so you can add other reply or
+booking signals.
+
+**Pacing:**
+- At most one step per lead per run, so a job that didn't run for a week doesn't send a burst.
+- Nothing is sent at weekends or on `LEDGERLINE_HOLIDAYS`.
+- Each send has a `sendId` of `followup<n>-<lead id>`, so HubSpot rejects a repeat.
+- `--today YYYY-MM-DD` simulates a date.
+
+## HubSpot setup
+
+**Lead properties.** Create these custom properties on the **lead** object. The names are in
+`integrations/hubspot_props.py`.
+
+| Property | Type | Written by |
+|---|---|---|
+| `ledgerline_category`, `ledgerline_category_reasons` | text | pipeline |
+| `ledgerline_existing_customer_id` | text | pipeline |
+| `ledgerline_stripe_customer_id`, `ledgerline_quickbooks_customer_id` | text | pipeline |
+| `ledgerline_icp_match`, `ledgerline_high_priority`, `ledgerline_manual_review`, `ledgerline_disqualified` | bool | pipeline |
+| `ledgerline_disqualified_reason`, `ledgerline_message_intent` | text | pipeline |
+| `ledgerline_message_certainty`, `ledgerline_previous_leads_count` | number | pipeline |
+| `ledgerline_call_invited` | bool | pipeline |
+| `ledgerline_invitation_emails_sent` | number | pipeline |
+| `ledgerline_last_invitation_email_sent_at` | datetime | pipeline |
+| `ledgerline_booking_url` | text | pipeline |
+| `ledgerline_zendesk_ticket_id` | text | pipeline |
+| `ledgerline_meeting_id` | text | pipeline (lead updates) |
+| `ledgerline_followups_sent` | number | follow-ups |
+| `ledgerline_last_followup_sent_at`, `ledgerline_followup_stopped_at` | datetime | follow-ups |
+| `ledgerline_followup_stopped_reason` | text: replied / booked / support ticket / no response | follow-ups |
+| `ledgerline_nurture_reason` | text | follow-ups |
+| `ledgerline_call_scheduled_at`, `ledgerline_call_happened_at`, `ledgerline_call_successful` | datetime / bool | meetings / call tracking (not this pipeline) |
+
+**Invitation email.** Build a transactional email from "Reply to demo request" in
+`docs/templates/sdr.md`. It uses the custom properties `first_name`, `company`, `sender_name` and
+`calendar_link`. Put its ID in `LEDGERLINE_HUBSPOT_INVITE_EMAIL_ID`. Each send has a `sendId` of
+`invite-<lead id>`, so HubSpot rejects a repeat send.
+
+**Webhook.** Point the app's webhook at `/webhooks/hubspot` and subscribe it to two events on the lead
+object (type `0-136`):
+- `object.creation`: loads the lead and its primary contact and runs all three steps in the background.
+- `object.propertyChange` for the status property and `hubspot_owner_id`: runs the lead-update rule above.
+  Other property changes are ignored.
+
+**Team.** The bundled `src/ledgerline_pipeline/data/team.toml` lists the AEs, AMs, support agents and
+competitors. Its owner IDs and booking URLs are placeholders: copy the file, fill in the real values, and set
+`LEDGERLINE_TEAM_FILE`.
+
+## LLM
+
+The message check runs through a pluggable backend in `pipeline/llm_backends.py`. Each setting can be given in
+the environment or, for one run, as a CLI option. The `classify`, `classify-message` and
+`process-hubspot-lead` commands accept all three options.
+
+| Setting | CLI option | Default | Meaning |
+|---|---|---|---|
+| `LEDGERLINE_LLM_MODE` | `--llm` | `mock` | Backend: `mock` (offline keyword heuristics) or `anthropic` |
+| `LEDGERLINE_LLM_MODEL` | `--model` | the backend's own default: `claude-haiku-5-5` for `anthropic` | Model ID |
+| `LEDGERLINE_LLM_EFFORT` | `--effort` | `low` | `low`, `medium`, `high`, `xhigh`, `max`, or `default` to send nothing and use the model's own default |
+| `LEDGERLINE_LLM_API_KEY` | | unset | Provider API key; if unset, falls back to `ANTHROPIC_API_KEY` or an `ant auth login` profile |
+| `LEDGERLINE_LLM_SERVER_FALLBACK` | | `false` | Retry on a fallback model when a safety classifier declines (Opus, Sonnet and Fable models; never sent for Haiku) |
+| `LEDGERLINE_LLM_CONCURRENCY` | | `4` | Message checks running at once |
+
+```bash
+# Try a bigger model and more reasoning on a sample, without changing .env
+uv run ledgerline classify ../sales/leads.csv --data-dir .. --with-message --limit 20 \
+    --llm anthropic --model claude-sonnet-5-5 --effort medium -o sample.csv
+```
+
+`low` effort is enough for this short classification task. Raise it only if a sample shows the model
+getting cases wrong. Invalid values are rejected when the settings load, so a bad CLI option or env var stops
+the run before any request is made. `GET /health` reports the backend, model and effort the web service is
+using.
+
+Output is native structured outputs into `MessageCheck`. Only leads with a message are sent; junk is filtered
+out first. The prompt treats the message as untrusted data.
+
+**Adding a provider.** Subclass `LLMBackend`, set `default_model`, implement `build_model()`, and decorate it
+with `@register_backend("name")`. If the provider has fewer effort levels, narrow `supported_efforts`;
+unsupported values are then rejected at start-up.
+
+## Transports
+
+Every client talks to a `Transport` (`async send(TransportRequest) -> TransportResponse`):
+
+- `mock` (default): `FakeBackend` serves HubSpot, Stripe, QuickBooks, Zendesk and Slack from one shared
+  state. It records sent emails, tickets, Slack messages and lead property writes.
+- `http`: `HttpxTransport` calls the real APIs.
+
+To add another transport, implement the two-method protocol and pass it to `Integrations.build(...)`.
+
+## Docker
+
+```bash
+docker compose up --build                             # web service on http://localhost:8000
+LEDGERLINE_WEB_PORT=18000 docker compose up --build   # if 8000 is taken on the host
+```
+
+**Follow-up job.** The `followups` service runs `ledgerline follow-ups --execute --yes` once and exits. It is
+in the `jobs` profile, so `docker compose up` doesn't start it. `docker/crontab` runs it every 4 hours:
+
+```bash
+docker compose --profile jobs run --rm followups              # run it by hand
+(crontab -l 2>/dev/null; cat docker/crontab) | crontab -      # install the schedule (edit LEDGERLINE_DIR first)
+```
+
+Output is appended to `followups.log`, and `flock` stops overlapping runs.
+
+The image is a multi-stage uv build on `python:3.13-slim`. It runs as a non-root user and has a `/health`
+healthcheck. Compose mounts the data room (`..`) read-only at `/data` and reads `.env` if present; otherwise
+it runs on mocks.
+
+## Layout
+
+```
+src/ledgerline_pipeline/
+  config.py, models.py, team.py, data/team.toml
+  transport/           Transport protocol, HttpxTransport, MockTransport
+  integrations/        HubSpot, Stripe, QuickBooks, Zendesk, Slack clients; hubspot_props; FakeBackend
+  pipeline/
+    sources/           customer matchers, lead/ticket history, company lookup
+    steps/             describe.py, categorize.py, process.py
+    pipeline.py        LeadPipeline: describe -> categorize -> process
+    hubspot_intake.py  HubSpot lead + contact -> Lead
+    llm.py, llm_backends.py, heuristics.py, rules.py, ingest.py
+  web/                 /webhooks/hubspot, /webhooks/leads, /webhooks/stripe, /health
+  cli.py               `ledgerline` command
+```
+
+## Webhook security
+
+- `/webhooks/hubspot` checks `X-HubSpot-Signature-v3` when `LEDGERLINE_HUBSPOT_CLIENT_SECRET` is set. Behind a
+  proxy, make sure the request URL the app sees is the public URL HubSpot called.
+- `/webhooks/stripe` checks `Stripe-Signature` when `LEDGERLINE_STRIPE_WEBHOOK_SECRET` is set.
+- `/webhooks/leads` checks `X-Ledgerline-Token` when `LEDGERLINE_FORM_WEBHOOK_TOKEN` is set.
+
+With a secret unset, that check is skipped. That's fine locally, but set all three in production.
