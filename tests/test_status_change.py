@@ -190,6 +190,15 @@ def test_non_sdr_lead_is_locked_not_protected():
 
 def test_default_protected_statuses():
     s = Settings(_env_file=None)
-    assert s.protected_statuses == ["Nurture", "Unresponsive"]
+    assert s.protected_statuses == ["Nurture", "Unresponsive", "Converted to opportunity"]
     sc = status_change(Lead(lead_id="x", status="Unresponsive"), cat(Category.NO_GO, "spam"), [], s.protected_statuses)
     assert sc.status_protected and sc.new_status == "Unresponsive"
+
+
+@pytest.mark.parametrize("category,dq", [(Category.ICP_LEAD, None), (Category.NO_GO, "spam"), (Category.REVIEW, None)])
+def test_converted_to_opportunity_keeps_status_and_reason(category, dq):
+    s = Settings(_env_file=None)
+    lead = Lead(lead_id="x", owner="Jules Tan", status="Converted to opportunity", disqualified_reason="")
+    sc = status_change(lead, cat(category, dq), ["Jules Tan"], s.protected_statuses)
+    assert sc.status_protected and not sc.status_changed and not sc.reason_changed
+    assert (sc.new_status, sc.new_disqualification_reason) == ("Converted to opportunity", "")

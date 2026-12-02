@@ -18,3 +18,5 @@ followups.log
 reports
 weekly_review*.csv
 outcomes*.csv
+# The frontend has its own image (frontend/Dockerfile)
+frontend

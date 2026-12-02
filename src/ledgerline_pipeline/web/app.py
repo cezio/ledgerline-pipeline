@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import logging
 import uuid
@@ -9,7 +11,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
-from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request, Response
 from pydantic import BaseModel
 
 from ..config import Settings, get_settings
@@ -18,6 +20,7 @@ from ..integrations import hubspot_props as P
 from ..logging_setup import configure_logging
 from ..models import Lead, LeadOutcome
 from ..pipeline import LeadPipeline, load_lead
+from ..pipeline.ingest import outcomes_csv_text, read_leads_text
 from ..team import Team
 from .signatures import verify_hubspot_v3, verify_stripe
 
@@ -144,6 +147,43 @@ def create_app(settings: Settings | None = None, integrations: Integrations | No
             raise HTTPException(401, "bad token")
         lead = Lead(lead_id=f"W{uuid.uuid4().hex[:10]}", created_at=datetime.now(UTC), **body.model_dump())
         return await pipe.run(lead, execute=execute)
+
+    # -------------------------------------------------------------------- CSV classification (frontend)
+    @app.post(
+        "/classify",
+        response_class=Response,
+        responses={200: {"content": {"text/csv": {}}, "description": "outcomes.csv"}},
+    )
+    async def classify_csv(request: Request, pipe: Pipeline) -> Response:
+        """Describe and categorize every row of a CSV in the leads.csv format; return outcomes.csv.
+
+        Send the CSV as the request body (`Content-Type: text/csv`). This is a dry run: no emails, tickets,
+        Slack posts or HubSpot writes, whatever the categories.
+        """
+        try:
+            text = (await request.body()).decode("utf-8")
+        except UnicodeDecodeError:
+            raise HTTPException(400, "the file is not UTF-8 text") from None
+        header = next(csv.reader(io.StringIO(text.lstrip("\ufeff"))), [])
+        if not set(header) & {"email", "company", "message", "lead_id"}:
+            raise HTTPException(400, "this doesn't look like leads.csv: expected columns such as email, company, message")
+        leads = read_leads_text(text)
+        if not leads:
+            raise HTTPException(400, "the CSV has a header but no rows")
+        if len(leads) > settings.web_classify_max_rows:
+            raise HTTPException(413, f"{len(leads)} rows; the limit is {settings.web_classify_max_rows}")
+        outcomes = await pipe.run_many(leads, execute=False)
+        tokens = sum(o.profile.llm_usage.total_tokens for o in outcomes if o.profile.llm_usage)
+        log.info("classify: %d rows, %d LLM tokens", len(outcomes), tokens)
+        return Response(
+            outcomes_csv_text(outcomes),
+            media_type="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition": 'attachment; filename="outcomes.csv"',
+                "X-Ledgerline-Rows": str(len(outcomes)),
+                "X-Ledgerline-LLM-Tokens": str(tokens),
+            },
+        )
 
     # -------------------------------------------------------------------- Stripe
     @app.post("/webhooks/stripe")

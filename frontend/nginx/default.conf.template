@@ -1,0 +1,23 @@
+# Rendered by the nginx image at start-up: ${BACKEND_URL} comes from the environment
+# (default http://web:8000, the backend service in compose.yaml). nginx's own $variables are left alone.
+server {
+    listen 8080;
+    root /usr/share/nginx/html;
+
+    # Uploaded CSVs go to the backend in the request body.
+    client_max_body_size 50m;
+
+    # /api/... -> backend /... (the trailing slashes strip the /api prefix)
+    location /api/ {
+        proxy_pass ${BACKEND_URL}/;
+        proxy_set_header Host $proxy_host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        # With a real LLM, a large file takes minutes (one call per message).
+        proxy_read_timeout 900s;
+        proxy_send_timeout 900s;
+    }
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}

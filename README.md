@@ -121,7 +121,12 @@ Everything runs on mocks until `.env` says otherwise. Work through these in orde
   - for a support message, the Zendesk ticket.
 - [ ] Start the web service: `docker compose up -d --build`. Then watch the first few real leads in the logs.
 
-### 7. Scheduled jobs
+### 7. Frontend
+
+- [ ] Decide who may use it. There is no login: keep it internal or behind an SSO proxy (see [Frontend](#frontend-frontend)).
+- [ ] Set `LEDGERLINE_FRONTEND_PORT`, and `LEDGERLINE_FRONTEND_BACKEND_URL` if the backend isn't the `web` service.
+
+### 8. Scheduled jobs
 
 - [ ] Edit `LEDGERLINE_DIR` in `docker/crontab` to the project's path on the server.
 - [ ] Decide on sending hours. `0 */4 * * *` also runs at midnight and 4am. For working hours only, use
@@ -129,6 +134,62 @@ Everything runs on mocks until `.env` says otherwise. Work through these in orde
 - [ ] Create `reports/` next to `compose.yaml` for the weekly review CSV, and decide who receives it.
 - [ ] Install both jobs: `(crontab -l 2>/dev/null; cat docker/crontab) | crontab -`. After the first run, check
   `followups.log`.
+
+## Frontend (`frontend/`)
+
+A small Vue app for trying the classifier on a file.
+1. Choose a CSV file or paste CSV text in the `leads.csv` format.
+2. Click **Start processing**. The rows are sent to the backend's `POST /classify`, and the input section
+   collapses to a one-line header showing the source, the row count and the status (processing time, done,
+   failed). Click **Input** to expand it again; choosing a new file or clearing the input also expands it.
+3. The resulting `outcomes.csv` appears as a table, with a summary by category and a download button.
+
+The table has dropdown filters:
+- **category**, **initial status** and **final status** (`new_status`), each listing the values present with
+  counts;
+- **two disqualified reason filters**, because `outcomes.csv` has a `disqualified_reason` column in both parts:
+  - **disqualified_reason (source)** is the uploaded file's own column, the rep's original reason ("Too small",
+    "Vendor pitch", "Spam or test"...);
+  - **Disqualified reason (pipeline)** is the pipeline's NO-GO reason (`spam`, `vendor pitch`, `student`,
+    `duplicate`...);
+- **status match** and **reason match**, each "matches" or "changed" (from `status_changed` / `reason_changed`).
+
+Each filter is a checkbox dropdown, so you can pick **several values**. Values within one filter are
+alternatives: Category = ICP-LEAD + NON-ICP LEAD shows both. Different filters must all match. They also combine
+with a free-text search. Counts update to reflect the other filters, so
+you can see the effect of a combination before choosing it. Clicking a category chip in the summary adds or removes
+that category, and there's a toggle to hide the source columns.
+
+**No actions are taken.** `/classify` only describes and categorizes: no emails, tickets, Slack posts or HubSpot
+writes. It is limited to `LEDGERLINE_WEB_CLASSIFY_MAX_ROWS` rows (5000).
+
+**Running it**
+
+```bash
+docker compose up -d --build        # frontend on http://localhost:8080, backend as `web`
+LEDGERLINE_FRONTEND_PORT=18080 LEDGERLINE_WEB_PORT=18000 docker compose up -d --build   # other host ports
+```
+
+**Development**
+
+```bash
+cd frontend && npm install && npm run dev                   # Vite dev server, /api -> http://localhost:8000
+BACKEND_URL=http://localhost:18000 npm run dev              # another backend
+npm test                                                    # CSV parser tests
+```
+
+**Backend address.** The browser only talks to the frontend. nginx forwards `/api/*` to `BACKEND_URL`, so no
+CORS setup is needed. `BACKEND_URL` defaults to `http://web:8000`, the Compose service, and is read when the
+container starts:
+- in Compose: `LEDGERLINE_FRONTEND_BACKEND_URL=http://other-host:8000 docker compose up -d frontend`;
+- standalone: `docker run -e BACKEND_URL=... -p 8080:8080 ledgerline-frontend`.
+
+**Cost and privacy.**
+- With `LEDGERLINE_LLM_MODE=anthropic`, every row with a message is one LLM call.
+- The UI has **no login**. Anyone who can reach it can upload leads and spend tokens.
+- Uploaded files contain personal data.
+
+Keep it on an internal network, or put it behind your SSO proxy.
 
 ## `classify` output
 
@@ -159,7 +220,7 @@ The comparison columns:
   and an empty list means no restriction. A locked lead keeps its status and reason, but
   `category_matches_initial` still shows whether the category agrees with what its owner decided.
 - `status_protected`: `true` when the status was **not** changed because the lead's current status is protected.
-  `LEDGERLINE_PROTECTED_STATUSES` is a JSON list, default `["Nurture", "Unresponsive"]`. This applies to SDR-owned leads too.
+  `LEDGERLINE_PROTECTED_STATUSES` is a JSON list, default `["Nurture", "Unresponsive", "Converted to opportunity"]`. This applies to SDR-owned leads too.
   The status and reason are kept. The category's actions still run, apart from the ICP invitation.
 - `category_matches_initial`:
   - `true` when the category agrees with the earlier status and reason. A `Working` lead that later became
@@ -199,6 +260,7 @@ These are pure rules with no I/O, checked in this order:
 
 | Category | When |
 |---|---|
+| **NO-GO LEAD** (kept) | the lead is already **Disqualified** with reason **Vendor pitch** or **Suspected competitor**: it stays NO-GO with the same reason, before any other rule (only junk is checked first) |
 | **NO-GO LEAD** | junk, duplicate, competition, `is_student`, or the message is spam / vendor pitch / student / competitor with certainty ≥ 0.7. `disqualified_reason` says which. |
 | (duplicates) | A duplicate from an **existing customer** whose message is a **purchase** or **support** enquiry with certainty **above 0.7** becomes **EX-SALES** or **EX-SUPPORT** instead of NO-GO. Every other duplicate stays NO-GO, including those flagged as students or competitors. |
 | **EX-SUPPORT** | existing customer and the message is a support request (certainty ≥ 0.6) |
@@ -237,7 +299,7 @@ category with `@handles(Category.X)`.
 - `ledgerline_disqualified` is set to true for Disqualified and Duplicate.
 
 It is written only when the status or reason actually changes, and never when the lead's current status is in
-`LEDGERLINE_PROTECTED_STATUSES` (default `["Nurture", "Unresponsive"]`). For a protected status, the rest of step 3
+`LEDGERLINE_PROTECTED_STATUSES` (default `["Nurture", "Unresponsive", "Converted to opportunity"]`). For a protected status, the rest of step 3
 still runs, except the ICP invitation, which needs the lead to end up as Working. The lead's current values are read from HubSpot
 when it is loaded.
 
@@ -512,7 +574,8 @@ src/ledgerline_pipeline/
     pipeline.py        LeadPipeline: describe -> categorize -> process
     hubspot_intake.py  HubSpot lead + contact -> Lead
     llm.py, llm_backends.py, heuristics.py, rules.py, ingest.py
-  web/                 /webhooks/hubspot, /webhooks/leads, /webhooks/stripe, /health
+  web/                 /webhooks/hubspot, /webhooks/leads, /webhooks/stripe, /classify, /health
+frontend/              Vue app (upload/paste leads.csv -> outcomes table), nginx image, /api -> backend
   cli.py               `ledgerline` command
 ```
 

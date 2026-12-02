@@ -91,3 +91,37 @@ def test_stripe_signature_and_webhook(settings, integrations):
         bad = c.post("/webhooks/stripe", content=body, headers={"Stripe-Signature": f"t={ts},v1=deadbeef"})
     assert ok.json()["type"] == "customer.subscription.deleted"
     assert bad.status_code == 400
+
+
+def test_classify_csv_endpoint_returns_outcomes(client, fake):
+    body = ("lead_id,created_at,email,company,job_title,country,company_size_reported,message,status,disqualified_reason\n"
+            "L1,2026-11-02 09:00,jo@acmelegal.example,Acme Legal,Finance Director,United Kingdom,50-199,"
+            "\"Retainer billing, demo please\",Nurture,\n"
+            "L2,2026-11-02 10:00,x@seo.example,Rank Co,,,,backlinks for sale,,\n")
+    r = client.post("/classify", content=body, headers={"Content-Type": "text/csv"})
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/csv")
+    assert r.headers["x-ledgerline-rows"] == "2"
+    import csv as _csv
+    import io as _io
+
+    rows = list(_csv.reader(_io.StringIO(r.text)))
+    header = rows[0]
+    assert header[0] == "lead_id" and "" in header and header[-1] == "category_matches_initial"
+    cats = {row[0]: dict(zip(header, row, strict=True))["category"] for row in rows[1:]}
+    assert cats == {"L1": "ICP-LEAD", "L2": "NO-GO LEAD"}
+    assert not fake.emails_sent and not fake.tickets and not fake.slack_messages  # dry run
+
+
+@pytest.mark.parametrize("body,status", [
+    ("hello,world\n1,2\n", 400),          # not leads.csv
+    ("lead_id,email,message\n", 400),     # header only
+])
+def test_classify_csv_rejects_bad_input(client, body, status):
+    assert client.post("/classify", content=body, headers={"Content-Type": "text/csv"}).status_code == status
+
+
+def test_classify_csv_row_limit(settings, integrations):
+    s = settings.model_copy(update={"web_classify_max_rows": 1})
+    with TestClient(create_app(s, integrations)) as c:
+        r = c.post("/classify", content="email,message\na@b.example,hi\nc@d.example,yo\n")
+    assert r.status_code == 413

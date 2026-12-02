@@ -14,6 +14,7 @@ x-pipeline: &pipeline
     LEDGERLINE_TRANSPORT_MODE: ${LEDGERLINE_TRANSPORT_MODE:-mock}
     LEDGERLINE_LLM_MODE: ${LEDGERLINE_LLM_MODE:-mock}
     LEDGERLINE_DATA_DIR: /data
+    LEDGERLINE_WEB_PORT: 8081
   volumes:
     # The data room (read-only): customers, lead history and tickets for the CSV sources, and mock seed data.
     - ./source-data:/data:ro
@@ -23,7 +24,7 @@ services:
     <<: *pipeline
     ports:
       # Host port is configurable in case 8000 is taken locally; the container always listens on 8000.
-      - "${LEDGERLINE_WEB_PORT:-8000}:8000"
+      - "${LEDGERLINE_WEB_PORT:-8081}:8000"
     restart: unless-stopped
 
   # One-shot job: invitation follow-ups. Not started by `docker compose up` (it's in the `jobs` profile);
@@ -51,3 +52,17 @@ services:
     healthcheck:
       disable: true
     restart: "no"
+
+  # Browser UI: upload or paste a leads.csv, see the categorized outcomes. Served by nginx, which forwards
+  # /api/* to the backend at BACKEND_URL (default: the `web` service above).
+  frontend:
+    build:
+      context: ./frontend
+    image: ledgerline-frontend:latest
+    ports:
+      - "${LEDGERLINE_FRONTEND_PORT:-8080}:8080"
+    environment:
+      BACKEND_URL: ${LEDGERLINE_FRONTEND_BACKEND_URL:-http://web:8000}
+    depends_on:
+      - web
+    restart: unless-stopped

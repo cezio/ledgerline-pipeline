@@ -22,6 +22,14 @@ _NO_GO_INTENTS = {
 }
 
 
+# A lead the team already disqualified for one of these reasons stays NO-GO, whatever the message check says.
+KEEP_DISQUALIFIED_REASONS = {
+    "vendor pitch": "vendor pitch",
+    "suspected competitor": "competition",
+    "suspected competition": "competition",
+}
+
+
 def _no_go(reason: str, why: str) -> Categorization:
     return Categorization(category=Category.NO_GO, reasons=[why], disqualified_reason=reason)
 
@@ -34,6 +42,10 @@ def _categorize(p: LeadProfile) -> Categorization:
     # ---- NO-GO: duplicate, competition, spam, vendor pitch, student -----------------------------
     if p.is_junk:
         return _no_go("spam", "test or junk submission")
+    initial_reason = p.lead.disqualified_reason.strip().lower()
+    if p.lead.status.strip().lower() == "disqualified" and initial_reason in KEEP_DISQUALIFIED_REASONS:
+        return _no_go(KEEP_DISQUALIFIED_REASONS[initial_reason],
+                      f"already disqualified as {p.lead.disqualified_reason.strip()}")
     if p.is_duplicate:
         repeat = f"{p.previous_leads_same_email_recent} earlier lead(s) from the same email recently"
         # An existing customer writing again with a clear purchase or support question is chasing an answer: route

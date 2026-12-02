@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import io
 from collections.abc import Iterable, Iterator
 from datetime import date
 from pathlib import Path
@@ -14,16 +15,30 @@ def read_leads_csv(
     path: Path, *, since: date | None = None, until: date | None = None, only_with_message: bool = False
 ) -> Iterator[Lead]:
     with open(path, newline="", encoding="utf-8") as f:
-        for row in csv.DictReader(f):
-            lead = Lead.model_validate({**row, "source_row": row})
-            d = lead.created_at.date() if lead.created_at else None
-            if since and (d is None or d < since):
-                continue
-            if until and (d is None or d > until):
-                continue
-            if only_with_message and not lead.message.strip():
-                continue
-            yield lead
+        yield from read_leads(f, since=since, until=until, only_with_message=only_with_message)
+
+
+def read_leads_text(text: str, **filters) -> list[Lead]:
+    """Leads from CSV text (e.g. an upload). A missing `lead_id` column is filled with row numbers."""
+    return list(read_leads(io.StringIO(text.lstrip("\ufeff")), **filters))
+
+
+def read_leads(
+    f: Iterable[str], *, since: date | None = None, until: date | None = None, only_with_message: bool = False
+) -> Iterator[Lead]:
+    for n, row in enumerate(csv.DictReader(f), start=1):
+        row = {k: v or "" for k, v in row.items() if k is not None}  # short rows give None; extra cells a None key
+        if not any(v.strip() for v in row.values()):
+            continue  # blank line
+        lead = Lead.model_validate({**row, "lead_id": row.get("lead_id") or f"ROW{n}", "source_row": row})
+        d = lead.created_at.date() if lead.created_at else None
+        if since and (d is None or d < since):
+            continue
+        if until and (d is None or d > until):
+            continue
+        if only_with_message and not lead.message.strip():
+            continue
+        yield lead
 
 
 OUTCOME_COLUMNS = [
@@ -106,15 +121,25 @@ def outcome_row(o: LeadOutcome) -> dict[str, str]:
     }
 
 
-def write_outcomes_csv(path: Path, outcomes: Iterable[LeadOutcome]) -> int:
+def write_outcomes(f, outcomes: Iterable[LeadOutcome]) -> int:
     """One row per lead: every source column as read, an empty separator column, then the outcome columns."""
     outcomes = list(outcomes)
     source_cols = _source_columns(outcomes)
-    with open(path, "w", newline="", encoding="utf-8") as f:
-        w = csv.writer(f)
-        w.writerow([*source_cols, SEPARATOR, *OUTCOME_COLUMNS])
-        for o in outcomes:
-            src = o.profile.lead.source_row or _lead_as_row(o.profile.lead)
-            out = outcome_row(o)
-            w.writerow([*(src.get(c, "") for c in source_cols), "", *(out[c] for c in OUTCOME_COLUMNS)])
+    w = csv.writer(f)
+    w.writerow([*source_cols, SEPARATOR, *OUTCOME_COLUMNS])
+    for o in outcomes:
+        src = o.profile.lead.source_row or _lead_as_row(o.profile.lead)
+        out = outcome_row(o)
+        w.writerow([*(src.get(c, "") for c in source_cols), "", *(out[c] for c in OUTCOME_COLUMNS)])
     return len(outcomes)
+
+
+def write_outcomes_csv(path: Path, outcomes: Iterable[LeadOutcome]) -> int:
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        return write_outcomes(f, outcomes)
+
+
+def outcomes_csv_text(outcomes: Iterable[LeadOutcome]) -> str:
+    buf = io.StringIO()
+    write_outcomes(buf, outcomes)
+    return buf.getvalue()

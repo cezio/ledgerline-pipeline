@@ -91,3 +91,34 @@ def test_duplicate_with_clear_purchase_or_support_message_is_routed(intent, cert
         assert c.disqualified_reason == "duplicate"
     else:
         assert "repeat submission" in c.reasons[0] and c.disqualified_reason is None
+
+
+
+@pytest.mark.parametrize("status,reason,expected_reason", [
+    ("Disqualified", "Vendor pitch", "vendor pitch"),
+    ("Disqualified", "Suspected competitor", "competition"),
+    ("disqualified", "suspected competition", "competition"),     # case and wording variants
+])
+def test_kept_disqualification_beats_everything(status, reason, expected_reason):
+    from ledgerline_pipeline.models import Lead
+
+    # A buying message from an existing customer would otherwise be EX-SALES.
+    p = profile(MessageIntent.PURCHASE, 0.95, customer=True)
+    p.lead = Lead(lead_id="x", email="a@b.example", status=status, disqualified_reason=reason)
+    c = categorize(p)
+    assert c.category is Category.NO_GO and c.disqualified_reason == expected_reason
+    assert c.reasons == [f"already disqualified as {reason}"]
+
+
+@pytest.mark.parametrize("status,reason", [
+    ("Disqualified", "Too small"),         # other reasons: the pipeline decides as usual
+    ("Disqualified", "Student or researcher"),
+    ("Working", "Vendor pitch"),           # the reason alone isn't enough: must be Disqualified
+    ("Nurture", "Suspected competitor"),
+])
+def test_other_initial_values_are_not_kept(status, reason):
+    from ledgerline_pipeline.models import Lead
+
+    p = profile(MessageIntent.PURCHASE, 0.95)
+    p.lead = Lead(lead_id="x", email="a@b.example", status=status, disqualified_reason=reason)
+    assert categorize(p).category is Category.ICP_LEAD

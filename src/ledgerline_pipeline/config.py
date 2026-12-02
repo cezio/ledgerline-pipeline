@@ -31,7 +31,7 @@ class Settings(BaseSettings):
     """Lead owners whose leads the pipeline may re-status: names (as in the `owner` column) and/or HubSpot owner IDs.
     A lead owned by anyone else keeps its status and reason; one with no owner yet counts as the SDR queue.
     Empty list = no restriction."""
-    protected_statuses: list[str] = ["Nurture", "Unresponsive"]
+    protected_statuses: list[str] = ["Nurture", "Unresponsive", "Converted to opportunity"]
     """Initial lead statuses the pipeline never changes (status and reason are kept), even on SDR-owned leads.
     Names as in the leads' status column; case-insensitive."""
     ex_sales_account_manager: str = ""
@@ -144,6 +144,8 @@ class Settings(BaseSettings):
     log_format: Literal["text", "json"] = "text"
 
     # --- web -----------------------------------------------------------------------------------
+    web_classify_max_rows: int = 5000
+    """Largest CSV (in rows) `POST /classify` accepts. Each row with a message is one LLM call."""
     form_webhook_token: SecretStr | None = None
     """Shared secret expected in `X-Ledgerline-Token` on the website form webhook. Unset = not checked."""
 
