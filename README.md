@@ -260,7 +260,7 @@ These are pure rules with no I/O, checked in this order:
 
 | Category | When |
 |---|---|
-| **NO-GO LEAD** (kept) | the lead is already **Disqualified** with reason **Vendor pitch** or **Suspected competitor**: it stays NO-GO with the same reason, before any other rule (only junk is checked first) |
+| **NO-GO LEAD** (kept) | the lead's reason is **Vendor pitch** or **Suspected competitor** (or "suspected competition"), **whatever its status**: NO-GO with that reason, before every other rule, including the junk check |
 | **NO-GO LEAD** | junk, duplicate, competition, `is_student`, or the message is spam / vendor pitch / student / competitor with certainty ≥ 0.7. `disqualified_reason` says which. |
 | (duplicates) | A duplicate from an **existing customer** whose message is a **purchase** or **support** enquiry with certainty **above 0.7** becomes **EX-SALES** or **EX-SUPPORT** instead of NO-GO. Every other duplicate stays NO-GO, including those flagged as students or competitors. |
 | **EX-SUPPORT** | existing customer and the message is a support request (certainty ≥ 0.6) |

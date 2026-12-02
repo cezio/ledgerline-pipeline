@@ -107,14 +107,12 @@ def test_kept_disqualification_beats_everything(status, reason, expected_reason)
     p.lead = Lead(lead_id="x", email="a@b.example", status=status, disqualified_reason=reason)
     c = categorize(p)
     assert c.category is Category.NO_GO and c.disqualified_reason == expected_reason
-    assert c.reasons == [f"already disqualified as {reason}"]
+    assert c.reasons[0].endswith(reason)
 
 
 @pytest.mark.parametrize("status,reason", [
     ("Disqualified", "Too small"),         # other reasons: the pipeline decides as usual
     ("Disqualified", "Student or researcher"),
-    ("Working", "Vendor pitch"),           # the reason alone isn't enough: must be Disqualified
-    ("Nurture", "Suspected competitor"),
 ])
 def test_other_initial_values_are_not_kept(status, reason):
     from ledgerline_pipeline.models import Lead
@@ -122,3 +120,38 @@ def test_other_initial_values_are_not_kept(status, reason):
     p = profile(MessageIntent.PURCHASE, 0.95)
     p.lead = Lead(lead_id="x", email="a@b.example", status=status, disqualified_reason=reason)
     assert categorize(p).category is Category.ICP_LEAD
+
+
+
+@pytest.mark.parametrize("status", ["Working", "Nurture", "", "Disqualified", "Converted to opportunity"])
+@pytest.mark.parametrize("reason", ["Suspected competitor", "suspected competition", " Suspected Competition "])
+def test_suspected_competitor_is_no_go_whatever_the_status(status, reason):
+    from ledgerline_pipeline.models import Lead
+
+    p = profile(MessageIntent.PURCHASE, 0.95, customer=True)
+    p.lead = Lead(lead_id="x", email="a@b.example", status=status, disqualified_reason=reason)
+    c = categorize(p)
+    assert c.category is Category.NO_GO and c.disqualified_reason == "competition"
+    assert c.status == "Disqualified" and c.status_reason == "Suspected competitor"
+
+
+def test_initial_competitor_reason_wins_over_junk():
+    from ledgerline_pipeline.models import Lead
+
+    p = profile(None, is_junk=True)
+    p.lead = Lead(lead_id="x", company="Stealth", status="Working", disqualified_reason="Suspected competitor")
+    c = categorize(p)
+    assert c.category is Category.NO_GO and c.disqualified_reason == "competition"
+
+
+
+@pytest.mark.parametrize("status", ["Working", "Nurture", "", "Disqualified", "Unresponsive"])
+@pytest.mark.parametrize("reason", ["Vendor pitch", "vendor pitch", " VENDOR PITCH "])
+def test_vendor_pitch_is_no_go_whatever_the_status(status, reason):
+    from ledgerline_pipeline.models import Lead
+
+    p = profile(MessageIntent.PURCHASE, 0.95, customer=True)
+    p.lead = Lead(lead_id="x", email="a@b.example", status=status, disqualified_reason=reason)
+    c = categorize(p)
+    assert c.category is Category.NO_GO and c.disqualified_reason == "vendor pitch"
+    assert c.status == "Disqualified" and c.status_reason == "Vendor pitch"

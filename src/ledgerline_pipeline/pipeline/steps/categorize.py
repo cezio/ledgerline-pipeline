@@ -22,8 +22,9 @@ _NO_GO_INTENTS = {
 }
 
 
-# A lead the team already disqualified for one of these reasons stays NO-GO, whatever the message check says.
-KEEP_DISQUALIFIED_REASONS = {
+# A lead the team already marked with one of these reasons is NO-GO, whatever its status and whatever the message
+# check says (reps sometimes leave such leads Working).
+KEEP_NO_GO_REASONS = {
     "vendor pitch": "vendor pitch",
     "suspected competitor": "competition",
     "suspected competition": "competition",
@@ -40,12 +41,12 @@ def _categorize(p: LeadProfile) -> Categorization:
     certainty = m.certainty if m else 0.0
 
     # ---- NO-GO: duplicate, competition, spam, vendor pitch, student -----------------------------
+    # The team's own earlier decision comes first: it is more reliable than any rule below.
+    initial_reason = p.lead.disqualified_reason.strip().lower()
+    if initial_reason in KEEP_NO_GO_REASONS:
+        return _no_go(KEEP_NO_GO_REASONS[initial_reason], f"marked as {p.lead.disqualified_reason.strip()}")
     if p.is_junk:
         return _no_go("spam", "test or junk submission")
-    initial_reason = p.lead.disqualified_reason.strip().lower()
-    if p.lead.status.strip().lower() == "disqualified" and initial_reason in KEEP_DISQUALIFIED_REASONS:
-        return _no_go(KEEP_DISQUALIFIED_REASONS[initial_reason],
-                      f"already disqualified as {p.lead.disqualified_reason.strip()}")
     if p.is_duplicate:
         repeat = f"{p.previous_leads_same_email_recent} earlier lead(s) from the same email recently"
         # An existing customer writing again with a clear purchase or support question is chasing an answer: route
