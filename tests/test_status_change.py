@@ -74,3 +74,86 @@ async def test_status_fields_are_logged(pipeline, make_lead, caplog):
     f = next(r for r in caplog.records if getattr(r, "event", None) == "categorize.done").fields
     assert (f["initial_status"], f["initial_disqualification_reason"], f["new_status"]) == ("Nurture", "Too small", "Working")
     assert f["status_changed"] is True and f["reason_changed"] is True and f["matches_initial"] is False
+
+
+from ledgerline_pipeline.config import Settings  # noqa: E402
+from ledgerline_pipeline.pipeline.steps.categorize import owned_by_sdr  # noqa: E402
+
+
+@pytest.mark.parametrize("owner,sdrs,expected", [
+    ("Jules Tan", ["Jules Tan"], True),
+    ("jules tan ", ["Jules Tan"], True),          # trimmed, case-insensitive
+    ("Nick Ferraro", ["Jules Tan"], False),
+    ("Nick Ferraro", ["Jules Tan", "Nick Ferraro"], True),  # several SDRs
+    ("", ["Jules Tan"], True),                    # unowned = still in the SDR queue
+    ("Nick Ferraro", [], True),                   # no list = no restriction
+])
+def test_owned_by_sdr(owner, sdrs, expected):
+    assert owned_by_sdr(Lead(lead_id="x", owner=owner), sdrs) is expected
+
+
+def test_non_sdr_owner_keeps_status_but_match_is_still_reported():
+    lead = Lead(lead_id="x", owner="Nick Ferraro", status="Nurture", disqualified_reason="Too small")
+    sc = status_change(lead, cat(Category.ICP_LEAD), ["Jules Tan"])
+    assert sc.status_locked
+    assert (sc.new_status, sc.new_disqualification_reason) == ("Nurture", "Too small")
+    assert not sc.status_changed and not sc.reason_changed
+    assert sc.matches_initial is False  # the category still disagrees with what the AE did
+
+
+def test_sdr_owner_status_changes():
+    lead = Lead(lead_id="x", owner="Jules Tan", status="Nurture")
+    sc = status_change(lead, cat(Category.ICP_LEAD), ["Jules Tan"])
+    assert not sc.status_locked and sc.new_status == "Working" and sc.status_changed
+
+
+def test_sdr_owners_from_env(monkeypatch):
+    monkeypatch.setenv("LEDGERLINE_SDR_OWNERS", '["Jules Tan", "New Person"]')
+    assert Settings(_env_file=None).sdr_owners == ["Jules Tan", "New Person"]
+    monkeypatch.delenv("LEDGERLINE_SDR_OWNERS")
+    assert Settings(_env_file=None).sdr_owners == []
+
+
+async def test_pipeline_uses_sdr_owners(settings, integrations, team, make_lead, caplog):
+    from ledgerline_pipeline.pipeline import LeadPipeline
+
+    pipe = LeadPipeline.from_settings(settings.model_copy(update={"sdr_owners": ["Jules Tan"]}), integrations, team)
+    caplog.set_level(logging.INFO)
+    out = await pipe.run(make_lead(owner="Leila Haddad", status="Nurture", message="Demo please"), execute=False)
+    assert out.status_change.status_locked and out.status_change.new_status == "Nurture"
+    f = next(r for r in caplog.records if getattr(r, "event", None) == "categorize.done").fields
+    assert f["owner"] == "Leila Haddad" and f["status_locked"] is True
+
+
+@pytest.mark.parametrize("owner,owner_id,sdrs,expected", [
+    ("", "1005", ["1005"], True),                        # HubSpot lead, SDR by ID
+    ("", "1005", ["Jules Tan", "1005"], True),           # names and IDs mixed
+    ("", "1001", ["Jules Tan", "1005"], False),          # an AE's ID
+    ("", "1001", ["Jules Tan"], False),                  # owned in HubSpot, but no ID listed: locked
+    ("", None, ["1005"], True),                          # no owner at all: SDR queue
+    ("Jules Tan", "1001", ["Jules Tan"], True),          # either one matching is enough
+])
+def test_owned_by_sdr_with_hubspot_ids(owner, owner_id, sdrs, expected):
+    assert owned_by_sdr(Lead(lead_id="x", owner=owner, hubspot_owner_id=owner_id), sdrs) is expected
+
+
+def test_sdr_owner_ids_from_env_stay_strings(monkeypatch):
+    monkeypatch.setenv("LEDGERLINE_SDR_OWNERS", '["Jules Tan", "1005"]')
+    assert Settings(_env_file=None).sdr_owners == ["Jules Tan", "1005"]
+
+
+async def test_hubspot_lead_owner_id_is_read_and_checked(settings, integrations, team, fake):
+    from ledgerline_pipeline.pipeline import LeadPipeline, load_lead
+
+    contact = {"email": "jo@acmelegal.example", "company": "Acme Legal", "message": "Demo please"}
+    sdr_lead = fake.add_inbound_lead(contact, {"hubspot_owner_id": "1005"})
+    ae_lead = fake.add_inbound_lead(contact, {"hubspot_owner_id": "1001"})
+    unowned = fake.add_inbound_lead(contact)
+
+    pipe = LeadPipeline.from_settings(settings.model_copy(update={"sdr_owners": ["Jules Tan", "1005"]}),
+                                      integrations, team)
+    loaded = {lid: await load_lead(integrations.hubspot, lid) for lid in (sdr_lead, ae_lead, unowned)}
+    assert loaded[sdr_lead].hubspot_owner_id == "1005" and loaded[unowned].hubspot_owner_id is None
+
+    locked = {lid: (await pipe.run(lead, execute=False)).status_change.status_locked for lid, lead in loaded.items()}
+    assert locked == {sdr_lead: False, ae_lead: True, unowned: False}

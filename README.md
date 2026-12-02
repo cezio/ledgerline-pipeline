@@ -45,7 +45,10 @@ Everything runs on mocks until `.env` says otherwise. Work through these in orde
   - transactional email.
 - [ ] Create the custom lead properties listed under [HubSpot setup](#hubspot-setup). Without them every
   lead update fails.
-- [ ] **Check** the lead status property and its values. The defaults assume the status is in
+- [ ] **Check** the lead status property and its values. The pipeline now **writes** statuses (Working,
+  Disqualified, Duplicate, Nurture), so every one it uses must exist. Map pipeline stages with
+  `LEDGERLINE_HUBSPOT_STATUS_MAP` and set `LEDGERLINE_HUBSPOT_LEAD_REASON_PROPERTY` if the portal already has a
+  disqualification reason property. The defaults assume the status is in
   `hs_pipeline_stage`, with `Working` and `Nurture` as values. For a pipeline stage, HubSpot stores the stage's
   internal ID, not its label. Set `LEDGERLINE_HUBSPOT_LEAD_STATUS_PROPERTY`,
   `LEDGERLINE_HUBSPOT_LEAD_WORKING_STATUS` and `LEDGERLINE_HUBSPOT_LEAD_NURTURE_STATUS`.
@@ -147,6 +150,12 @@ One row per lead, in three parts:
 The comparison columns:
 - `initial_status` / `initial_disqualification_reason`: the lead's values before the pipeline.
 - `status_changed` / `reason_changed`: a literal comparison with the new values.
+- `status_locked`: `true` when the status was **not** changed because the lead's owner isn't an SDR. The
+  `LEDGERLINE_SDR_OWNERS` setting is a JSON list of owner names (as in the `owner` column) and/or HubSpot
+  owner IDs, for example `["Jules Tan", "1005"]`. CSV leads match on the name. Leads loaded from HubSpot match
+  on their `hubspot_owner_id`, which the webhook and `process-hubspot-lead` now read. Add or remove people as the team changes. Leads with no owner yet count as the SDR queue,
+  and an empty list means no restriction. A locked lead keeps its status and reason, but
+  `category_matches_initial` still shows whether the category agrees with what its owner decided.
 - `category_matches_initial`:
   - `true` when the category agrees with the earlier status and reason. A `Working` lead that later became
     `Unresponsive` or `Converted to opportunity` still agrees.
@@ -206,6 +215,35 @@ These are pure rules with no I/O, checked in this order:
 Every category also writes the describe/categorize results to the HubSpot lead. A failed Slack post or
 email is recorded in `result.errors` and doesn't stop the HubSpot update. Handlers are registered per
 category with `@handles(Category.X)`.
+
+**Lead status.** After the category's action, the processor writes the status that category implies (see
+[`classify` output](#classify-output)) to the HubSpot lead, with its reason:
+- the status goes to `LEDGERLINE_HUBSPOT_LEAD_STATUS_PROPERTY`;
+- the reason goes to `LEDGERLINE_HUBSPOT_LEAD_REASON_PROPERTY` (default `ledgerline_disqualified_reason`), in the
+  CRM's own wording, for example "Spam or test";
+- `ledgerline_disqualified` is set to true for Disqualified and Duplicate.
+
+It is written only when the status or reason actually changes. The lead's current values are read from HubSpot
+when it is loaded.
+
+**Leads not owned by an SDR are left alone.** If the owner isn't on `LEDGERLINE_SDR_OWNERS` (and the lead has an
+owner), step 3 does nothing for it:
+- no action (no reassignment, email, Zendesk ticket or Slack post);
+- no HubSpot property write, not even the analysis fields.
+
+The lead is still described and categorized, so it appears in the `classify` output and in the logs. The log
+event is `process.skipped` instead of `process.done`.
+
+This applies to the new-lead pipeline only. The lead-update rule and the follow-up job are about leads an AE has
+taken, so they still act on AE-owned leads.
+
+**Status values.** If HubSpot stores the status as a pipeline stage, map each status name to its stage ID with
+`LEDGERLINE_HUBSPOT_STATUS_MAP`, for example `{"Disqualified": "1234567", "Duplicate": "1234568"}`. Working and
+Nurture use `LEDGERLINE_HUBSPOT_LEAD_WORKING_STATUS` and `..._NURTURE_STATUS`. The same map translates values back
+when a lead is read.
+
+Setting a lead to Working doesn't send an invitation by itself. The lead-update rule also needs an account
+executive as the owner and no earlier invitation.
 
 ### Lead updates (`pipeline/steps/lead_updates.py`)
 
@@ -351,6 +389,7 @@ Each step logs one event per lead, keyed by `lead_id` (and `hubspot_lead_id` whe
 | `describe.done` | step 1 | existing customer, previous leads, flags, message result, ICP tier, `llm_tokens` |
 | `categorize.done` | step 2 | `category`, `disqualified_reason`, `reasons` |
 | `process.done` | step 3 (WARNING if anything failed) | `actions`, `skipped`, `errors`, `invited_by`, `zendesk_ticket_id` |
+| `process.skipped` | step 3, lead not owned by an SDR: nothing done | `category`, `owner`, `hubspot_owner_id` |
 | `lead.done` | the whole run of one lead | `category`, `llm_tokens`, `duration_ms` |
 | `lead_update.done` | lead update rule | `acted`, `reason`, `invited_by`, `meeting_id` |
 | `followup.lead`, `followup.done` | follow-up job | per-lead `action` / `step` / `reason`, then counts |

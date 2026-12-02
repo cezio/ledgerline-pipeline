@@ -164,7 +164,7 @@ def process_hubspot_lead(
     settings = _settings(transport, llm, data_dir, model, effort)
 
     async def go(pipe: LeadPipeline, integ: Integrations):
-        return await pipe.run(await load_lead(integ.hubspot, lead_id), execute=execute)
+        return await pipe.run(await load_lead(integ.hubspot, lead_id, settings=settings), execute=execute)
 
     typer.echo(_run(settings, go).model_dump_json(indent=2))
 

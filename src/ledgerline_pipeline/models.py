@@ -31,6 +31,8 @@ class Lead(BaseModel):
     disqualified_reason: str = ""
     hubspot_lead_id: str | None = None
     hubspot_contact_id: str | None = None
+    hubspot_owner_id: str | None = None
+    """The lead's owner in HubSpot (set when the lead was loaded from HubSpot)."""
     source_row: dict[str, str] = Field(default_factory=dict, exclude=True, repr=False)
     """The record exactly as read (all CSV columns), for writing it back out next to the outcome."""
 
@@ -207,6 +209,8 @@ class StatusChange(BaseModel):
     new_disqualification_reason: str
     status_changed: bool
     reason_changed: bool
+    status_locked: bool = False
+    """True if the status was kept because the lead's owner is not an SDR."""
     matches_initial: bool | None
     """True if the category agrees with the lead's earlier status and reason. None if the category implies no status."""
 
@@ -219,6 +223,8 @@ class ActionResult(BaseModel):
     """What was (or, in a dry run, would be) written to the HubSpot lead."""
     zendesk_ticket_id: str | None = None
     invited_by: str | None = None
+    status_written: str | None = None
+    """`old -> new (reason)` when the lead status was written to HubSpot."""
     skipped: list[str] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
 

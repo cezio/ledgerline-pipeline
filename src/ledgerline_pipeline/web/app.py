@@ -165,7 +165,7 @@ def create_app(settings: Settings | None = None, integrations: Integrations | No
 
 async def _process_hubspot_lead(pipe: LeadPipeline, integ: Integrations, lead_id: str) -> None:
     try:
-        lead = await load_lead(integ.hubspot, lead_id)
+        lead = await load_lead(integ.hubspot, lead_id, settings=pipe.processor.settings)
         outcome = await pipe.run(lead, execute=True)
     except Exception:
         log.exception("processing HubSpot lead %s failed", lead_id)

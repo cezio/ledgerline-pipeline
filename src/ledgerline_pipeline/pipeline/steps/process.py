@@ -23,8 +23,10 @@ from ...config import Settings
 from ...integrations import Integrations
 from ...integrations import hubspot_props as P
 from ...logging_setup import log_event
-from ...models import ActionResult, Categorization, Category, IcpTier, Lead, LeadProfile
+from ...models import ActionResult, Categorization, Category, IcpTier, Lead, LeadProfile, StatusChange
 from ...team import AccountExecutive, Team
+from ..crm_status import DISQUALIFIED_STATUSES, StatusMap
+from .categorize import status_change
 
 log = logging.getLogger(__name__)
 
@@ -70,25 +72,50 @@ class LeadProcessor:
         self.settings = settings
         self.integrations = integrations
         self.team = team
+        self.status_map = StatusMap(settings)
 
-    async def process(self, p: LeadProfile, c: Categorization) -> ActionResult:
+    async def process(self, p: LeadProfile, c: Categorization, change: StatusChange | None = None) -> ActionResult:
+        change = change or status_change(p.lead, c, self.settings.sdr_owners)
+        if change.status_locked:
+            # Not the SDR's lead: its owner is working it. Nothing is sent, created, reassigned or written.
+            owner = p.lead.owner or p.lead.hubspot_owner_id
+            result = ActionResult(skipped=[f"owner {owner} is not an SDR: no actions, no HubSpot changes"])
+            log_event(log, "process.skipped", lead_id=p.lead.lead_id, hubspot_lead_id=p.lead.hubspot_lead_id,
+                      category=c.category.value, owner=p.lead.owner or None, hubspot_owner_id=p.lead.hubspot_owner_id,
+                      reason="owner is not an SDR")
+            return result
         result = ActionResult(hubspot_properties=base_properties(p, c))
         try:
             await _HANDLERS[c.category](self, p, c, result)
         except Exception as e:  # noqa: BLE001 - record and still write what we know to HubSpot
             log.exception("handler for %s failed on %s", c.category, p.lead.lead_id)
             result.errors.append(f"{c.category.value} handler: {e}")
+        self.apply_status(p, change, result)
         await self.write_lead(p.lead.hubspot_lead_id, result)
         log_event(
             log, "process.done", logging.WARNING if result.errors else logging.INFO,
             lead_id=p.lead.lead_id, hubspot_lead_id=p.lead.hubspot_lead_id, category=c.category.value,
             actions="; ".join(result.actions) or "-", skipped="; ".join(result.skipped) or None,
-            errors="; ".join(result.errors) or None, invited_by=result.invited_by,
+            errors="; ".join(result.errors) or None, invited_by=result.invited_by, status=result.status_written,
             zendesk_ticket_id=result.zendesk_ticket_id,
         )
         return result
 
     # ------------------------------------------------------------------ helpers
+    def apply_status(self, p: LeadProfile, change: StatusChange, result: ActionResult) -> None:
+        """Add the new lead status and reason to the HubSpot write, if they changed. (Non-SDR leads never get here.)"""
+        if not (change.status_changed or change.reason_changed):
+            return
+        s = self.settings
+        result.hubspot_properties.update({
+            s.hubspot_lead_status_property: self.status_map.to_hubspot(change.new_status),
+            s.hubspot_lead_reason_property: change.new_disqualification_reason,
+            P.DISQUALIFIED: _bool(change.new_status in DISQUALIFIED_STATUSES),
+        })
+        reason = f" ({change.new_disqualification_reason})" if change.new_disqualification_reason else ""
+        result.status_written = f"{change.initial_status or '(none)'} -> {change.new_status}{reason}"
+        result.actions.append(f"status: {result.status_written}")
+
     async def write_lead(self, hubspot_lead_id: str | None, result: ActionResult) -> None:
         if not hubspot_lead_id:
             result.skipped.append("hubspot: lead has no HubSpot lead ID, properties not written")
@@ -227,5 +254,6 @@ async def _review(self: LeadProcessor, p: LeadProfile, c: Categorization, r: Act
 
 @handles(Category.NO_GO)
 async def _no_go(self: LeadProcessor, p: LeadProfile, c: Categorization, r: ActionResult) -> None:
-    r.hubspot_properties.update({P.DISQUALIFIED: "true", P.DISQUALIFIED_REASON: c.disqualified_reason or ""})
-    r.actions.append(f"disqualified: {c.disqualified_reason}")
+    # The Disqualified / Duplicate status, its reason and the disqualified flag are written by `apply_status`
+    # (unless the lead's owner is not an SDR).
+    r.actions.append(f"no-go: {c.disqualified_reason}")

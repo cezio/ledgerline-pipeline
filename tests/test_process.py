@@ -78,7 +78,8 @@ async def test_no_go_is_disqualified_with_reason(pipeline, integrations, fake):
     lid = hubspot_lead(fake, email="sales@seo.example", company="Rank Co", message="backlinks for your site, 50 links")
     await run(pipeline, integrations, lid)
     props = fake.leads[lid]["properties"]
-    assert props[P.DISQUALIFIED] == "true" and props[P.DISQUALIFIED_REASON] == "vendor pitch"
+    assert props[P.DISQUALIFIED] == "true" and props[P.DISQUALIFIED_REASON] == "Vendor pitch"
+    assert props["hs_pipeline_stage"] == "Disqualified"
     assert not fake.slack_messages and not fake.emails_sent
 
 

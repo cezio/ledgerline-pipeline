@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from ...models import Categorization, Category, IcpTier, Lead, LeadProfile, MessageIntent, StatusChange
 
 MIN_CERTAINTY = 0.6
@@ -108,21 +110,36 @@ def categorize(p: LeadProfile) -> Categorization:
 LATER_WORKING_STATUSES = {"Working", "Unresponsive", "Converted to opportunity"}
 
 
-def status_change(lead: Lead, c: Categorization) -> StatusChange:
+def owned_by_sdr(lead: Lead, sdr_owners: Iterable[str]) -> bool:
+    """True if the pipeline may re-status this lead: owner is an SDR, there is no owner yet, or no SDR list is set.
+
+    `sdr_owners` may mix owner names (the `owner` column) and HubSpot owner IDs; the lead matches on either.
+    """
+    sdrs = {str(s).strip().lower() for s in sdr_owners if str(s).strip()}
+    owners = {o.strip().lower() for o in (lead.owner, lead.hubspot_owner_id or "") if o and o.strip()}
+    return not sdrs or not owners or bool(owners & sdrs)
+
+
+def status_change(lead: Lead, c: Categorization, sdr_owners: Iterable[str] = ()) -> StatusChange:
     """Compare the lead's status before the pipeline with the one its category implies.
 
-    A category mapped to None in CATEGORY_STATUS implies no status and never counts as a change.
+    A category mapped to None in CATEGORY_STATUS implies no status and never counts as a change. A lead owned by
+    someone who is not an SDR keeps its status and reason (`status_locked`), but `matches_initial` still says whether
+    the category agrees with them.
     """
     initial_status, initial_reason = lead.status.strip(), lead.disqualified_reason.strip()
-    new_status = c.status if c.status is not None else initial_status
-    new_reason = c.status_reason if c.status_reason is not None else initial_reason
+    implied_status = c.status if c.status is not None else initial_status
+    implied_reason = c.status_reason if c.status_reason is not None else initial_reason
     if c.status is None:
         matches = None
     else:
-        same_status = new_status == initial_status or (
-            new_status == "Working" and initial_status in LATER_WORKING_STATUSES)
-        matches = same_status and new_reason == initial_reason
+        same_status = implied_status == initial_status or (
+            implied_status == "Working" and initial_status in LATER_WORKING_STATUSES)
+        matches = same_status and implied_reason == initial_reason
+    locked = not owned_by_sdr(lead, sdr_owners)
+    new_status, new_reason = (initial_status, initial_reason) if locked else (implied_status, implied_reason)
     return StatusChange(
+        status_locked=locked,
         matches_initial=matches,
         initial_status=initial_status,
         initial_disqualification_reason=initial_reason,

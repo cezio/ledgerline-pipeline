@@ -27,6 +27,10 @@ class Settings(BaseSettings):
     team_file: Path = DEFAULT_TEAM_FILE
     """Routing directory (AEs, AMs, support agents, competitors). Override with your own copy."""
 
+    sdr_owners: list[str] = []
+    """Lead owners whose leads the pipeline may re-status: names (as in the `owner` column) and/or HubSpot owner IDs.
+    A lead owned by anyone else keeps its status and reason; one with no owner yet counts as the SDR queue.
+    Empty list = no restriction."""
     customer_matchers: list[str] = ["hubspot", "stripe", "quickbooks", "csv"]
     """Existing-customer checks to run, all in parallel. `csv` needs `data_dir`."""
     duplicate_window_days: int = 30
@@ -66,6 +70,11 @@ class Settings(BaseSettings):
     """Lead property holding the lead's status/stage. Check the internal name in your portal."""
     hubspot_lead_working_status: str = "Working"
     """Value of that property meaning an AE is working the lead. For a pipeline stage this is the stage ID."""
+    hubspot_lead_reason_property: str = "ledgerline_disqualified_reason"
+    """Lead property the disqualification reason is written to (e.g. "Spam or test")."""
+    hubspot_status_map: dict[str, str] = {}
+    """Status name (Working, Disqualified, Duplicate, ...) -> the value HubSpot stores, e.g. a pipeline stage ID.
+    Unmapped statuses are written as-is."""
     hubspot_lead_nurture_status: str = "Nurture"
     """Value of the status property for leads moved to nurture after an unanswered follow-up sequence."""
     hubspot_invite_email_id: int = 0

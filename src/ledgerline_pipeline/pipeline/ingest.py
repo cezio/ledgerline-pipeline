@@ -29,7 +29,7 @@ def read_leads_csv(
 OUTCOME_COLUMNS = [
     "category", "category_reasons", "disqualified_reason",
     "new_status", "new_disqualification_reason",
-    "initial_status", "initial_disqualification_reason", "status_changed", "reason_changed",
+    "initial_status", "initial_disqualification_reason", "status_changed", "reason_changed", "status_locked",
     "existing_customer_id", "previous_leads_count", "is_duplicate", "is_no_company", "is_personal_email",
     "is_competition", "is_student", "message_with_support", "message_intent", "message_certainty", "message_summary",
     "llm_model", "llm_input_tokens", "llm_output_tokens",
@@ -74,6 +74,7 @@ def outcome_row(o: LeadOutcome) -> dict[str, str]:
         "initial_disqualification_reason": sc.initial_disqualification_reason if sc else "",
         "status_changed": b(sc.status_changed) if sc else "",
         "reason_changed": b(sc.reason_changed) if sc else "",
+        "status_locked": b(sc.status_locked) if sc else "",
         "existing_customer_id": p.existing_customer_id,
         "previous_leads_count": str(p.previous_leads_count),
         "is_duplicate": b(p.is_duplicate),
