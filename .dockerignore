@@ -1,0 +1,18 @@
+.venv
+.env
+.git
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.ruff_cache
+tests
+decisions*.csv
+compose.yaml
+docker
+# Repo-root content that must never go into the image (the data room is mounted at run time instead)
+source-data
+.idea
+.git
+CLAUDE.md
+followups.log
+outcomes*.csv

@@ -255,3 +255,11 @@ cython_debug/
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 #.idea/
 
+
+### Ledgerline project
+# The data room lives here, deliberately outside git.
+source-data/
+.ruff_cache/
+decisions*.csv
+outcomes*.csv
+followups.log

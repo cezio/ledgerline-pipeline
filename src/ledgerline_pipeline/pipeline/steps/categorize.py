@@ -1,0 +1,133 @@
+"""Step 2 - categorize: deterministic rules over the described lead. No I/O, easy to test and to tune."""
+
+from __future__ import annotations
+
+from ...models import Categorization, Category, IcpTier, Lead, LeadProfile, MessageIntent, StatusChange
+
+MIN_CERTAINTY = 0.6
+"""Below this the message counts as vague."""
+NO_GO_CERTAINTY = 0.7
+"""Spam / vendor / student / competitor messages are disqualified at or above this certainty."""
+
+_NO_GO_INTENTS = {
+    MessageIntent.SPAM: "spam",
+    MessageIntent.VENDOR_PITCH: "vendor pitch",
+    MessageIntent.STUDENT_RESEARCH: "student",
+    MessageIntent.COMPETITOR: "competition",
+}
+
+
+def _no_go(reason: str, why: str) -> Categorization:
+    return Categorization(category=Category.NO_GO, reasons=[why], disqualified_reason=reason)
+
+
+def _categorize(p: LeadProfile) -> Categorization:
+    m = p.message_check
+    intent = m.intent if m else None
+    certainty = m.certainty if m else 0.0
+
+    # ---- NO-GO: duplicate, competition, spam, vendor pitch, student -----------------------------
+    if p.is_junk:
+        return _no_go("spam", "test or junk submission")
+    if p.is_duplicate:
+        return _no_go("duplicate", f"{p.previous_leads_same_email_recent} earlier lead(s) from the same email recently")
+    if p.is_competition:
+        return _no_go("competition", "company or message matches a competitor")
+    if p.is_student:
+        return _no_go("student", "email, company or job title says student, school or university")
+    if intent in _NO_GO_INTENTS and certainty >= NO_GO_CERTAINTY:
+        return _no_go(_NO_GO_INTENTS[intent], f"message reads as {intent.value} ({certainty:.2f})")
+
+    # ---- existing customers ---------------------------------------------------------------------
+    if p.is_existing_customer:
+        where = p.existing_customer_id
+        if intent is MessageIntent.SUPPORT:
+            if certainty >= MIN_CERTAINTY:
+                return Categorization(category=Category.EX_SUPPORT,
+                                      reasons=[f"existing customer ({where}) with a support request"])
+            return Categorization(category=Category.REVIEW,
+                                  reasons=[f"existing customer ({where}); may be a support request ({certainty:.2f})"])
+        reason = "asks about plan, seats or features" if m and m.is_upgrade_or_plan_change else "sales enquiry"
+        return Categorization(category=Category.EX_SALES, reasons=[f"existing customer ({where}), {reason}"])
+
+    # ---- prospects ------------------------------------------------------------------------------
+    if intent is MessageIntent.SUPPORT:
+        return Categorization(category=Category.REVIEW,
+                              reasons=["reads like a support request but no existing customer was found"])
+    if m is not None and (intent is MessageIntent.UNCLEAR or certainty < MIN_CERTAINTY):
+        return Categorization(category=Category.REVIEW, reasons=[f"message is vague ({intent.value}, {certainty:.2f})"])
+
+    wants_to_buy = intent is MessageIntent.PURCHASE
+    business_contact = not p.is_personal_email and not p.is_no_company
+
+    if p.icp.tier is IcpTier.MATCH and business_contact and (wants_to_buy or m is None):
+        return Categorization(category=Category.ICP_LEAD, reasons=["matches the ideal customer profile"])
+    if business_contact and wants_to_buy:
+        gaps = ", ".join(p.icp.failed + [f"{u} unknown" for u in p.icp.unknown]) or "n/a"
+        return Categorization(category=Category.NON_ICP_LEAD,
+                              reasons=[f"valid company that wants to buy, outside the ICP ({gaps})"])
+
+    why = []
+    if p.is_personal_email:
+        why.append("personal email")
+    if p.is_no_company:
+        why.append("no company information")
+    if m is None:
+        why.append("no message")
+    return Categorization(category=Category.REVIEW,
+                          reasons=[f"not disqualified, but not clearly a buyer ({', '.join(why) or 'mixed signals'})"])
+
+
+# ------------------------------------------------------------------------------------------ CRM status
+# What each category means for the lead's CRM status, in the vocabulary of sales/leads.csv.
+CATEGORY_STATUS: dict[Category, tuple[str, str] | None] = {  # None would mean "leave the status as it is"
+    Category.ICP_LEAD: ("Working", ""),
+    Category.NON_ICP_LEAD: ("Working", ""),
+    Category.REVIEW: ("Working", ""),  # a person reviews it: open, not disqualified
+    Category.EX_SALES: ("Working", "Existing customer"),
+    Category.EX_SUPPORT: ("Disqualified", "Existing customer"),
+}
+NO_GO_STATUS: dict[str, tuple[str, str]] = {
+    "duplicate": ("Duplicate", "Repeat submission"),
+    "spam": ("Disqualified", "Spam or test"),
+    "vendor pitch": ("Disqualified", "Vendor pitch"),
+    "student": ("Disqualified", "Student or researcher"),
+    "competition": ("Disqualified", "Suspected competitor"),
+}
+
+
+def categorize(p: LeadProfile) -> Categorization:
+    c = _categorize(p)
+    implied = NO_GO_STATUS[c.disqualified_reason or "spam"] if c.category is Category.NO_GO else CATEGORY_STATUS[c.category]
+    if implied:
+        c.status, c.status_reason = implied
+    return c
+
+
+# Statuses a lead set to Working can later move to on its own; the category still agrees with them.
+LATER_WORKING_STATUSES = {"Working", "Unresponsive", "Converted to opportunity"}
+
+
+def status_change(lead: Lead, c: Categorization) -> StatusChange:
+    """Compare the lead's status before the pipeline with the one its category implies.
+
+    A category mapped to None in CATEGORY_STATUS implies no status and never counts as a change.
+    """
+    initial_status, initial_reason = lead.status.strip(), lead.disqualified_reason.strip()
+    new_status = c.status if c.status is not None else initial_status
+    new_reason = c.status_reason if c.status_reason is not None else initial_reason
+    if c.status is None:
+        matches = None
+    else:
+        same_status = new_status == initial_status or (
+            new_status == "Working" and initial_status in LATER_WORKING_STATUSES)
+        matches = same_status and new_reason == initial_reason
+    return StatusChange(
+        matches_initial=matches,
+        initial_status=initial_status,
+        initial_disqualification_reason=initial_reason,
+        new_status=new_status,
+        new_disqualification_reason=new_reason,
+        status_changed=new_status != initial_status,
+        reason_changed=new_reason != initial_reason,
+    )

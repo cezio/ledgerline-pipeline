@@ -1,0 +1,17 @@
+# Ledgerline: run the invitation follow-up job every 4 hours.
+#
+# Install for the user that runs Docker (merging with any existing crontab):
+#   (crontab -l 2>/dev/null; cat docker/crontab) | crontab -
+# Check it with `crontab -l`, and the output in the log file below.
+#
+# - Set LEDGERLINE_DIR to wherever this project is checked out on the server.
+# - flock stops a run from starting while the previous one is still going.
+# - Repeated runs are safe: each lead gets at most one step per working day, and HubSpot rejects a repeated
+#   send ID. The frequent runs mainly mean a reply, booking or support ticket stops the sequence sooner.
+# - Cron runs with a minimal environment, so PATH must include the docker binary.
+
+SHELL=/bin/sh
+PATH=/usr/local/bin:/usr/bin:/bin
+LEDGERLINE_DIR=/media/storage/a/home/cezio/Private/projects/pasturemap/files/aiaiai/ledgerline-data-room
+
+0 */4 * * * cd "$LEDGERLINE_DIR" && flock -n /tmp/ledgerline-followups.lock docker compose --profile jobs run --rm --no-deps followups >> "$LEDGERLINE_DIR/followups.log" 2>&1

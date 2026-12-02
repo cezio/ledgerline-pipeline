@@ -1,0 +1,71 @@
+import pytest
+
+from ledgerline_pipeline.models import (
+    Category,
+    CustomerMatch,
+    IcpResult,
+    IcpTier,
+    Lead,
+    LeadProfile,
+    MessageCheck,
+    MessageIntent,
+)
+from ledgerline_pipeline.pipeline import categorize
+
+MATCH = IcpResult(tier=IcpTier.MATCH, industry="law_firm")
+NO_MATCH = IcpResult(tier=IcpTier.NO_MATCH, industry="other", failed=["size"])
+CUSTOMER = [CustomerMatch(backend="csv", customer_id="C1", matched_on="domain")]
+
+
+def profile(intent=None, certainty=0.9, *, icp=MATCH, customer=False, plan_change=False, **kw) -> LeadProfile:
+    check = None if intent is None else MessageCheck(
+        intent=intent, certainty=certainty, is_upgrade_or_plan_change=plan_change, summary="s")
+    return LeadProfile(lead=Lead(lead_id="x", email="a@b.example"), icp=icp, message_check=check,
+                       customer_matches=CUSTOMER if customer else [], **kw)
+
+
+@pytest.mark.parametrize("kw,reason", [
+    (dict(is_junk=True), "spam"),
+    (dict(previous_leads_same_email_recent=1), "duplicate"),
+    (dict(is_competition=True), "competition"),
+    (dict(intent=MessageIntent.VENDOR_PITCH), "vendor pitch"),
+    (dict(intent=MessageIntent.STUDENT_RESEARCH), "student"),
+    (dict(intent=MessageIntent.SPAM), "spam"),
+])
+def test_no_go(kw, reason):
+    c = categorize(profile(**kw))
+    assert c.category is Category.NO_GO and c.disqualified_reason == reason
+
+
+def test_low_certainty_vendor_is_not_disqualified():
+    assert categorize(profile(MessageIntent.VENDOR_PITCH, 0.5)).category is Category.REVIEW
+
+
+@pytest.mark.parametrize("intent,certainty,expected", [
+    (MessageIntent.SUPPORT, 0.8, Category.EX_SUPPORT),
+    (MessageIntent.SUPPORT, 0.5, Category.REVIEW),
+    (MessageIntent.PURCHASE, 0.9, Category.EX_SALES),
+    (None, 0, Category.EX_SALES),
+])
+def test_existing_customers(intent, certainty, expected):
+    assert categorize(profile(intent, certainty, customer=True, plan_change=True)).category is expected
+
+
+@pytest.mark.parametrize("kw,expected", [
+    (dict(intent=MessageIntent.PURCHASE), Category.ICP_LEAD),
+    (dict(), Category.ICP_LEAD),  # no message, ICP match, business contact
+    (dict(intent=MessageIntent.PURCHASE, icp=NO_MATCH), Category.NON_ICP_LEAD),
+    (dict(intent=MessageIntent.PURCHASE, is_personal_email=True), Category.REVIEW),
+    (dict(intent=MessageIntent.PURCHASE, icp=NO_MATCH, is_no_company=True), Category.REVIEW),
+    (dict(intent=MessageIntent.SUPPORT), Category.REVIEW),  # support, but not a customer
+    (dict(intent=MessageIntent.UNCLEAR, certainty=0.5), Category.REVIEW),
+    (dict(icp=NO_MATCH), Category.REVIEW),  # no message, outside ICP
+])
+def test_prospects(kw, expected):
+    assert categorize(profile(**kw)).category is expected
+
+
+def test_student_flag_is_no_go_even_with_a_buying_message():
+    c = categorize(profile(MessageIntent.PURCHASE, is_student=True))
+    assert c.category is Category.NO_GO and c.disqualified_reason == "student"
+    assert c.status == "Disqualified" and c.status_reason == "Student or researcher"
