@@ -125,9 +125,8 @@ Everything runs on mocks until `.env` says otherwise. Work through these in orde
   - for a support message, the Zendesk ticket.
 - [ ] Start the web service: `docker compose up -d --build`. Then watch the first few real leads in the logs.
 
-### 7. Frontend
+### 7. Frontend (only for local demo of categorization engine)
 
-- [ ] Decide who may use it. There is no login: keep it internal or behind an SSO proxy (see [Frontend](#frontend-frontend)).
 - [ ] Set `LEDGERLINE_FRONTEND_PORT`, and `LEDGERLINE_FRONTEND_BACKEND_URL` if the backend isn't the `web` service.
 
 ### 8. Scheduled jobs
@@ -159,20 +158,24 @@ The table has dropdown filters:
 - **status match** and **reason match**, each "matches" or "changed" (from `status_changed` / `reason_changed`).
 - **call invitation**, "yes" or "no" (from `call_invitation`). A "true" cell is highlighted in the table.
 
-Each filter is a checkbox dropdown, so you can pick **several values**. Values within one filter are
-alternatives: Category = ICP-LEAD + NON-ICP LEAD shows both. Different filters must all match. They also combine
-with a free-text search. Counts update to reflect the other filters, so
-you can see the effect of a combination before choosing it. **Layout.** The page fits the window: the results table takes the remaining height and scrolls inside, in both
+Each filter is a checkbox dropdown, so you can pick **several values**. 
+
+Values within one filter are alternatives: Category = ICP-LEAD + NON-ICP LEAD shows both. 
+Different filters must all match. They also combine with a free-text search. Counts update to reflect the other filters, so
+you can see the effect of a combination before choosing it. 
+
+**Layout.** The page fits the window: the results table takes the remaining height and scrolls inside, in both
 directions, with its header row fixed. On screens under 500px tall the page scrolls instead, and the table is
 one screen tall, scrolling vertically inside.
 
-Clicking a category chip in the summary adds or removes
-that category, and there's a toggle to hide the source columns.
+Clicking a category chip in the summary adds or removes that category, and there's a toggle to hide the source columns.
 
 **No actions are taken.** `/classify` only describes and categorizes: no emails, tickets, Slack posts or HubSpot
 writes. It is limited to `LEDGERLINE_WEB_CLASSIFY_MAX_ROWS` rows (5000).
 
 **Running it**
+
+Unpack files from data room into `source-data/` directory and run docker compose:
 
 ```bash
 docker compose up -d --build        # frontend on http://localhost:8080, backend as `web`
