@@ -25,7 +25,12 @@ async def run(pipe, integrations, lead_id):
 
 @pytest.mark.parametrize("contact,status,reason", [
     ({"message": "Our retainer invoices go out late. Demo?"}, "Working", ""),                       # ICP-LEAD
-    ({"email": "who@gmail.example", "company": "", "message": "send info please"}, "Working", ""),  # REVIEW
+    ({"email": "who@tinyfirm.example", "company": "Tiny Firm Ltd", "numemployees": "1-9",
+      "message": "Locked out, reset link never arrives"}, "Working", ""),                              # REVIEW
+    ({"email": "who@gmail.example", "company": "Tiny Firm Ltd", "message": "send info please"},
+     "Disqualified", "No company information"),                                     # NO-GO: personal email
+    ({"email": "who@gmail.example", "company": "", "message": "send info please"},
+     "Disqualified", "No company information"),                                     # NO-GO: and no company
     ({"company": "Rank Co", "email": "s@seo.example", "message": "backlinks, 50 links"}, "Disqualified", "Vendor pitch"),
     ({"jobtitle": "MBA candidate", "message": "Demo please"}, "Disqualified", "Student or researcher"),
     ({"email": "anika.moreau@stanhopelegal.example", "company": "Stanhope Legal",

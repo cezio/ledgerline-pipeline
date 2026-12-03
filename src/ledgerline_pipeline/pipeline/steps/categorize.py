@@ -31,22 +31,66 @@ KEEP_NO_GO_REASONS = {
 }
 
 
+# Initial statuses that make a lead NO-GO (the lead was already worked and went nowhere).
+NO_GO_STATUSES = {"unresponsive": "unresponsive"}
+
+
 def _no_go(reason: str, why: str) -> Categorization:
     return Categorization(category=Category.NO_GO, reasons=[why], disqualified_reason=reason)
 
 
-def _categorize(p: LeadProfile) -> Categorization:
+def _categorize(p: LeadProfile, sdr_owners: Iterable[str] = ()) -> Categorization:
     m = p.message_check
     intent = m.intent if m else None
     certainty = m.certainty if m else 0.0
 
-    # ---- NO-GO: duplicate, competition, spam, vendor pitch, student -----------------------------
     # The team's own earlier decision comes first: it is more reliable than any rule below.
     initial_reason = p.lead.disqualified_reason.strip().lower()
     if initial_reason in KEEP_NO_GO_REASONS:
         return _no_go(KEEP_NO_GO_REASONS[initial_reason], f"marked as {p.lead.disqualified_reason.strip()}")
+    if p.lead.status.strip().lower() in NO_GO_STATUSES:
+        return _no_go(NO_GO_STATUSES[p.lead.status.strip().lower()], f"initially {p.lead.status.strip()}")
+
+    # ---- NO-GO: duplicate, competition, spam, vendor pitch, student -----------------------------
     if p.is_junk:
         return _no_go("spam", "test or junk submission")
+    if p.is_competition:
+        return _no_go("competition", "company or message matches a competitor")
+    if p.is_student:
+        return _no_go("student", "email, company or job title says student, school or university")
+    if intent in _NO_GO_INTENTS and certainty >= NO_GO_CERTAINTY:
+        return _no_go(_NO_GO_INTENTS[intent], f"message reads as {intent.value} ({certainty:.2f})")
+    # Nothing to qualify: a personal mailbox or no company we can identify. Runs before the existing-customer rules, so
+    # it applies to customers too (describe never flags an address with support tickets as personal).
+    if p.is_personal_email or p.is_no_company:
+        return _no_go("no company", "personal email or no company information")
+    # Disqualified by someone other than an SDR (an AE or AM who looked at it): their call stands, status and reason
+    # are kept as they are.
+    sdr_owners = list(sdr_owners)
+    if p.lead.status.strip().lower() == "disqualified" and sdr_owners and not owned_by_sdr(p.lead, sdr_owners):
+        initial = p.lead.disqualified_reason.strip()
+        owner = p.lead.owner.strip() or p.lead.hubspot_owner_id or "a non-SDR owner"
+        return Categorization(
+            category=Category.NO_GO, status=p.lead.status.strip(), status_reason=initial,
+            disqualified_reason=_REASON_KEY.get(initial.lower(), initial.lower() or "disqualified"),
+            reasons=[f"disqualified by {owner}, who is not an SDR"],
+        )
+    # A duplicate that's really a prospect chasing us: their earlier lead looked like a buyer, and they say they're
+    # writing again because nobody replied. A person should look at it; meanwhile it goes to Nurture.
+    if (p.lead.status.strip().lower() == "duplicate"
+            and p.previous_lead_category in (Category.ICP_LEAD.value, Category.NON_ICP_LEAD.value)
+            and m is not None and m.is_repeat_no_reply):
+        return Categorization(
+            category=Category.REVIEW, status="Nurture", status_reason="", carries_category=p.previous_lead_category,
+            reasons=[f"repeat submission after no reply; earlier lead {p.previous_lead_id} was {p.previous_lead_category}"],
+        )
+    # Marked Duplicate, but the message clearly wants to buy: a person should look at it; meanwhile it goes to Nurture.
+    # Existing customers are left to the duplicate rule below (EX-SALES). Students and competitors were NO-GO above.
+    if (p.lead.status.strip().lower() == "duplicate" and m is not None and intent is MessageIntent.PURCHASE
+            and certainty > DUPLICATE_ROUTE_CERTAINTY
+            and not (p.is_existing_customer or p.is_competition or p.is_student)):
+        return Categorization(category=Category.REVIEW, status="Nurture", status_reason="",
+                              reasons=[f"marked Duplicate, but the message wants to buy ({certainty:.2f})"])
     if p.is_duplicate:
         repeat = f"{p.previous_leads_same_email_recent} earlier lead(s) from the same email recently"
         # An existing customer writing again with a clear purchase or support question is chasing an answer: route
@@ -59,12 +103,7 @@ def _categorize(p: LeadProfile) -> Categorization:
                 return Categorization(category=Category.EX_SALES,
                                       reasons=[f"repeat submission ({repeat}) that wants to buy ({certainty:.2f})"])
         return _no_go("duplicate", repeat)
-    if p.is_competition:
-        return _no_go("competition", "company or message matches a competitor")
-    if p.is_student:
-        return _no_go("student", "email, company or job title says student, school or university")
-    if intent in _NO_GO_INTENTS and certainty >= NO_GO_CERTAINTY:
-        return _no_go(_NO_GO_INTENTS[intent], f"message reads as {intent.value} ({certainty:.2f})")
+
 
     # ---- existing customers ---------------------------------------------------------------------
     if p.is_existing_customer:
@@ -79,6 +118,7 @@ def _categorize(p: LeadProfile) -> Categorization:
         return Categorization(category=Category.EX_SALES, reasons=[f"existing customer ({where}), {reason}"])
 
     # ---- prospects ------------------------------------------------------------------------------
+
     if intent is MessageIntent.SUPPORT:
         return Categorization(category=Category.REVIEW,
                               reasons=["reads like a support request but no existing customer was found"])
@@ -96,10 +136,6 @@ def _categorize(p: LeadProfile) -> Categorization:
                               reasons=[f"valid company that wants to buy, outside the ICP ({gaps})"])
 
     why = []
-    if p.is_personal_email:
-        why.append("personal email")
-    if p.is_no_company:
-        why.append("no company information")
     if m is None:
         why.append("no message")
     return Categorization(category=Category.REVIEW,
@@ -125,11 +161,21 @@ NO_GO_STATUS: dict[str, tuple[str, str]] = {
     "vendor pitch": ("Disqualified", "Vendor pitch"),
     "student": ("Disqualified", "Student or researcher"),
     "competition": ("Disqualified", "Suspected competitor"),
+    "no company": ("Disqualified", "No company information"),
+    # Not a disqualification: the lead keeps its Unresponsive status (which is also a protected status).
+    "unresponsive": ("Unresponsive", ""),
 }
 
 
-def categorize(p: LeadProfile) -> Categorization:
-    c = _categorize(p)
+# HubSpot reason -> the pipeline's own reason key, e.g. "Vendor pitch" -> "vendor pitch".
+_REASON_KEY = {reason.lower(): key for key, (_, reason) in NO_GO_STATUS.items() if reason}
+
+
+def categorize(p: LeadProfile, sdr_owners: Iterable[str] = ()) -> Categorization:
+    """Categorize a described lead. `sdr_owners` enables the rule for leads disqualified by a non-SDR owner."""
+    c = _categorize(p, sdr_owners)
+    if c.status is not None:  # a rule chose the status itself
+        return c
     implied = NO_GO_STATUS[c.disqualified_reason or "spam"] if c.category is Category.NO_GO else CATEGORY_STATUS[c.category]
     if implied:
         c.status, c.status_reason = implied

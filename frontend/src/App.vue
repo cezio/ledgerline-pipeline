@@ -313,6 +313,7 @@ function download() {
                   sep: c.i === separator,
                   [categoryClass(r[c.i])]: c.name === 'category',
                   mismatch: c.name === 'category_matches_initial' && r[c.i] === 'false',
+                  invite: c.name === 'call_invitation' && r[c.i] === 'true',
                   long: r[c.i] && r[c.i].length > 60,
                 }"
                 :title="r[c.i] && r[c.i].length > 60 ? r[c.i] : null"
@@ -323,7 +324,7 @@ function download() {
           </tbody>
         </table>
       </div>
-      <p class="muted">{{ visibleRows.length }} of {{ result.rows.length }} rows shown</p>
+      <p class="muted rows-shown">{{ visibleRows.length }} of {{ result.rows.length }} rows shown</p>
     </section>
   </main>
 </template>

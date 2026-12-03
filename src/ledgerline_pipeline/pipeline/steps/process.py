@@ -210,6 +210,34 @@ async def send_invitation(
     return True
 
 
+def invitation_check(
+    team: Team, p: LeadProfile, c: Categorization, change: StatusChange | None, current: dict[str, str] | None = None,
+    *, require_hubspot_lead: bool = True,
+) -> tuple[AccountExecutive | None, str]:
+    """Whether processing this lead sends the call invitation: (the AE who sends it, "") or (None, why not).
+
+    The one rule for the ICP handler and for the dry-run outcome column. `require_hubspot_lead=False` for leads that
+    were not read from HubSpot (a CSV): it answers "would it be invited once it's a HubSpot lead".
+    """
+    if c.category is not Category.ICP_LEAD:
+        return None, f"{c.category.value}, not ICP-LEAD"
+    if change is not None and change.status_locked:
+        return None, "owner is not an SDR"
+    lead = p.lead
+    ae = team.account_executive_for(p.employees, key=lead.email or lead.company)
+    if require_hubspot_lead and not lead.hubspot_lead_id:
+        return None, f"no HubSpot lead to transfer to {ae.name}"
+    if team.account_executive_by_owner(ae.hubspot_owner_id) is None:
+        return None, f"{ae.name} is not an account executive in the team file"
+    final_status = change.new_status if change else ""
+    if final_status != "Working":
+        why = " (protected status)" if change and change.status_protected else ""
+        return None, f"status stays {final_status or '(none)'}{why}, not Working"
+    if already_invited(current or {}):
+        return None, "invitation already sent earlier"
+    return ae, ""
+
+
 @handles(Category.ICP_LEAD)
 async def _icp_lead(self: LeadProcessor, p: LeadProfile, c: Categorization, r: ActionResult) -> None:
     lead = p.lead
@@ -218,17 +246,10 @@ async def _icp_lead(self: LeadProcessor, p: LeadProfile, c: Categorization, r: A
     r.hubspot_properties[P.OWNER] = ae.hubspot_owner_id
     r.hubspot_properties[P.BOOKING_URL] = ae.booking_url
 
-    # Invite only when the lead really ends up with this AE, as a Working lead.
-    if not lead.hubspot_lead_id:
-        r.skipped.append(f"invitation not sent: no HubSpot lead to transfer to {ae.name}")
-        return
-    if self.team.account_executive_by_owner(ae.hubspot_owner_id) is None:
-        r.skipped.append(f"invitation not sent: {ae.name} is not an account executive in the team file")
-        return
-    final_status = r.status_change.new_status if r.status_change else ""
-    if final_status != "Working":
-        why = " (protected status)" if r.status_change and r.status_change.status_protected else ""
-        r.skipped.append(f"invitation not sent: status stays {final_status or '(none)'}{why}, not Working")
+    # Invite only when the lead really ends up with this AE, as a Working lead. (Already invited: send_invitation.)
+    inviter, why_not = invitation_check(self.team, p, c, r.status_change)
+    if inviter is None:
+        r.skipped.append(f"invitation not sent: {why_not}")
         return
 
     company = (p.company_data.name if p.company_data and p.company_data.name else lead.company)

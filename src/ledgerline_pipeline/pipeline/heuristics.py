@@ -29,6 +29,15 @@ _COMPETITOR = re.compile(
 )
 
 
+_REPEAT_NO_REPLY = re.compile(
+    r"\b(2nd|second|third) (attempt|time|go)\b|\bresubmit|\bre-?sending\b|\btrying again\b|\brepeat request\b|"
+    r"\bfollowing up\b|\b(didn'?t|did not|haven'?t|have not) (hear|heard)\b|\bno one (followed up|got back)\b|"
+    r"\bnobody (followed up|got back|replied)\b|\bnothing came back\b|\bno response\b|\btried this already\b|"
+    r"\bfilling this (in|out) again\b|\bsubmit(ted|ting)? (it |this )?again\b|\bspam folder\b",
+    re.I,
+)
+
+
 def heuristic_check(message: str) -> MessageCheck:
     m = message.strip()
     plan_change = bool(_PLAN_CHANGE.search(m))
@@ -48,6 +57,7 @@ def heuristic_check(message: str) -> MessageCheck:
         intent, certainty = MessageIntent.PURCHASE, 0.7
     return MessageCheck(
         intent=intent, certainty=certainty, is_upgrade_or_plan_change=plan_change,
+        is_repeat_no_reply=bool(_REPEAT_NO_REPLY.search(m)),
         summary=(m[:117] + "...") if len(m) > 120 else m,
     )
 

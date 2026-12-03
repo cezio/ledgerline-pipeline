@@ -99,6 +99,7 @@ class LeadDescriber:
             customer_matches=matches,
             previous_leads_count=previous.total,
             previous_leads_same_email_recent=previous.same_email_recent,
+            previous_lead_id=previous.last_same_email_id,
             company_data=company_data,
             is_no_company=company_data is None and not matches and is_placeholder_company(lead.company),
             is_personal_email=bool(domain) and domain in self.personal_domains and not has_tickets,

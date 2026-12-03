@@ -17,6 +17,8 @@ class PreviousLeads(NamedTuple):
     """Earlier leads with the same email, business email domain, or company name."""
     same_email_recent: int
     """Earlier leads with the same email inside the duplicate window."""
+    last_same_email_id: str | None = None
+    """The most recent earlier lead from the same email (any age), if any."""
 
 
 class LeadHistory(Protocol):
@@ -68,13 +70,17 @@ class CsvLeadHistory:
         now = lead.created_at.replace(tzinfo=None) if lead.created_at else datetime.max
         earlier: set[str] = set()
         recent_same_email = 0
+        last: tuple[datetime, str] | None = None
         for kind, key in self._keys(lead.email, lead.company).items():
             for ts, lead_id in self._by[kind].get(key, []):
                 if ts < now and lead_id != lead.lead_id:
                     earlier.add(lead_id)
-                    if kind == "email" and now - ts <= self.window:
-                        recent_same_email += 1
-        return PreviousLeads(len(earlier), recent_same_email)
+                    if kind == "email":
+                        if now - ts <= self.window:
+                            recent_same_email += 1
+                        if last is None or ts > last[0]:
+                            last = (ts, lead_id)
+        return PreviousLeads(len(earlier), recent_same_email, last[1] if last else None)
 
 
 class CsvTicketHistory:

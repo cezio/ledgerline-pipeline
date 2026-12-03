@@ -104,11 +104,19 @@ class FakeBackend:
                     ))
         return cls(companies)
 
-    def add_inbound_lead(self, contact: dict[str, str], lead: dict[str, str] | None = None) -> str:
-        """Create a HubSpot contact + lead pair, as a website form fill would. Returns the lead ID."""
-        cid, lid = str(next(self._ids)), str(next(self._ids))
+    def add_inbound_lead(self, contact: dict[str, str], lead: dict[str, str] | None = None,
+                         contact_id: str | None = None) -> str:
+        """Create a HubSpot lead (and contact), as a website form fill would. Returns the lead ID.
+
+        With `contact_id`, the lead is added to that existing contact and the contact's properties are updated, like
+        a repeat form fill from the same person (HubSpot overwrites the contact's `message`)."""
+        cid = contact_id or str(next(self._ids))
+        lid = str(next(self._ids))
         created = (lead or {}).get("hs_createdate") or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
-        self.contacts[cid] = {"id": cid, "properties": dict(contact)}
+        if contact_id and contact_id in self.contacts:
+            self.contacts[cid]["properties"].update(contact)
+        else:
+            self.contacts[cid] = {"id": cid, "properties": dict(contact)}
         self.leads[lid] = {
             "id": lid,
             "properties": {"hs_lead_name": contact.get("email", ""), "hs_createdate": created, **(lead or {})},
@@ -210,6 +218,17 @@ class FakeBackend:
             mid = str(next(self._ids))
             self.meetings[mid] = {"id": mid, "properties": dict(req.json["properties"])}
             return TransportResponse.from_json(201, self.meetings[mid])
+
+        @t.route("GET", r"/crm/v4/objects/(?P<ft>[^/]+)/(?P<fid>[^/]+)/associations/(?P<tt>[^/]+)")
+        def list_associations(_req: TransportRequest, m: re.Match[str]) -> TransportResponse:
+            ft, fid, tt = m["ft"], m["fid"], m["tt"]
+            ids: list[str] = []
+            if ft == "contacts" and tt == "leads":
+                ids = [lid for lid, lead in self.leads.items()
+                       if any(a["id"] == fid for a in lead["associations"].get("contacts", {}).get("results", []))]
+            ids += [t_id for f, f_id, t2, t_id in self.associations if (f, f_id, t2) == (ft, fid, tt)]
+            return TransportResponse.from_json(200, {"results": [{"toObjectId": int(i) if i.isdigit() else i}
+                                                                 for i in ids]})
 
         @t.route("PUT", r"/crm/v4/objects/(?P<ft>[^/]+)/(?P<fid>[^/]+)/associations/default/(?P<tt>[^/]+)/(?P<tid>[^/]+)")
         def associate(_req: TransportRequest, m: re.Match[str]) -> TransportResponse:

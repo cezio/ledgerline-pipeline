@@ -78,6 +78,18 @@ class HubSpotClient(ApiClient):
     async def create_meeting(self, properties: dict[str, str]) -> dict[str, Any]:
         return await self.request("POST", "/crm/v3/objects/meetings", json={"properties": properties})
 
+    async def associated_ids(self, from_type: str, from_id: str, to_type: str) -> list[str]:
+        """IDs of `to_type` records associated with one record (v4 API), following paging."""
+        ids: list[str] = []
+        after: str | None = None
+        while True:
+            res = await self.request("GET", f"/crm/v4/objects/{from_type}/{from_id}/associations/{to_type}",
+                                     params={"limit": 500, **({"after": after} if after else {})})
+            ids += [str(r["toObjectId"]) for r in res.get("results") or []]
+            after = ((res.get("paging") or {}).get("next") or {}).get("after")
+            if not after:
+                return ids
+
     async def associate_default(self, from_type: str, from_id: str, to_type: str, to_id: str) -> Any:
         """Default (unlabelled) association via the v4 API, so no association type IDs are needed."""
         return await self.request(

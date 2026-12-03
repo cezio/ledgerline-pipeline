@@ -1,6 +1,7 @@
 // Column filters for the outcomes table. Pure functions, so they can be tested without a browser.
 
-// Each filter reads one outcomes.csv column. "match" filters turn a *_changed column into matches / changed.
+// Each filter reads one outcomes.csv column. "match" filters turn a *_changed column into matches / changed,
+// "yesNo" filters turn a true/false column into yes / no.
 export const FILTERS = [
   { key: "category", label: "Category", column: "category" },
   { key: "reason", label: "Disqualified reason (pipeline)", column: "disqualified_reason" },
@@ -9,6 +10,7 @@ export const FILTERS = [
   { key: "final", label: "Final status", column: "new_status" },
   { key: "statusMatch", label: "Status match", column: "status_changed", match: true },
   { key: "reasonMatch", label: "Reason match", column: "reason_changed", match: true },
+  { key: "invitation", label: "Call invitation", column: "call_invitation", yesNo: true },
 ];
 
 const EMPTY = "(none)";
@@ -37,6 +39,7 @@ export function filterValue(filter, row, header) {
   if (i < 0) return undefined;
   const v = row[i] ?? "";
   if (filter.match) return v === "false" ? "matches" : v === "true" ? "changed" : EMPTY;
+  if (filter.yesNo) return v === "true" ? "yes" : v === "false" ? "no" : EMPTY;
   return v === "" ? EMPTY : v;
 }
 

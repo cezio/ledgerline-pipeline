@@ -72,7 +72,9 @@ async def test_existing_customer_sales_goes_to_account_manager(pipeline, integra
 async def test_non_icp_and_review_flags(pipeline, integrations, fake):
     non_icp = hubspot_lead(fake, email="ops@tinyfirm.example", company="Tiny Firm Ltd", numemployees="1-9",
                            jobtitle="Founder", message="We are outgrowing spreadsheets and want to see Ledgerline")
-    review = hubspot_lead(fake, email="who@gmail.example", company="", message="Interested in the product, send info")
+    # Business email and a company (a personal email or no company would be NO-GO), support-like but not a customer.
+    review = hubspot_lead(fake, email="who@tinyfirm.example", company="Tiny Firm Ltd", numemployees="1-9",
+                          message="Locked out, reset link never arrives")
     assert (await run(pipeline, integrations, non_icp)).categorization.category is Category.NON_ICP_LEAD
     assert (await run(pipeline, integrations, review)).categorization.category is Category.REVIEW
     assert fake.leads[non_icp]["properties"][P.HIGH_PRIORITY] == "true"

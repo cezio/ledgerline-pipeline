@@ -32,7 +32,7 @@
 
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); }
-main { width: 100%; padding: 24px clamp(16px, 2vw, 32px) 48px; }
+main { width: 100%; padding: 24px clamp(16px, 2vw, 32px) 16px; }
 h1 { margin: 0 0 4px; font-size: 1.5rem; }
 code { font-size: 0.9em; }
 .muted { color: var(--muted); }
@@ -93,13 +93,31 @@ button.chip.active { background: var(--line); font-weight: 600; }
   background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
 }
 
-.table-wrap { overflow: auto; max-height: 70vh; border: 1px solid var(--line); border-radius: 6px; }
+.table-wrap { overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
+.rows-shown { margin: 8px 0 0; }
+
+/* Layout: the page is one screen tall; the results table takes the height that's left and scrolls inside,
+   in both directions, with its header row fixed. */
+main { height: 100vh; height: 100dvh; display: flex; flex-direction: column; }
+main > header, main > section.input { flex: none; }
+main > section.results { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.results > .summary, .results > .filters, .results > .toolbar, .results > .rows-shown { flex: none; }
+.results > .table-wrap { flex: 1 1 auto; min-height: 120px; }
+
+/* Short screens (under 500px tall): there isn't room to fit everything, so the page scrolls normally and the
+   table is one screen tall, scrolling vertically inside. */
+@media (max-height: 499px) {
+  main { height: auto; display: block; }
+  main > section.results { display: block; }
+  .results > .table-wrap { height: calc(100vh - 32px); height: calc(100dvh - 32px); min-height: 0; }
+}
 table { border-collapse: collapse; font-size: 13px; }
 th, td { padding: 4px 8px; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; vertical-align: top; }
 th { position: sticky; top: 0; background: var(--panel); z-index: 1; font-weight: 600; }
 td.long { max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
 .sep { min-width: 6px; padding: 0; background: var(--line); }
 td.mismatch { background: var(--mismatch); }
+td.invite { color: var(--accent); font-weight: 600; }
 
 /* Category colours: text + border only, readable in both themes. */
 .cat-icp-lead { color: #1f7a4d; border-color: #1f7a4d; }

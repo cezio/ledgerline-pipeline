@@ -63,6 +63,10 @@ Everything runs on mocks until `.env` says otherwise. Work through these in orde
 
   Point it at `https://<your host>/webhooks/hubspot` and put the app's client secret in
   `LEDGERLINE_HUBSPOT_CLIENT_SECRET`.
+- [ ] **Decide** whether to keep each form message on the lead too (a lead property, set by the form or a workflow),
+  and put its name in `LEDGERLINE_HUBSPOT_LEAD_MESSAGE_PROPERTY`. HubSpot overwrites the contact's `message` with
+  every form fill, so without it, the repeat-submission rule categorizes a person's earlier leads without their
+  messages.
 - [ ] Connect each AE's inbox to HubSpot. If you don't, replies aren't logged, and the follow-ups won't stop
   when a lead replies.
 - [ ] Give each AE a HubSpot Meetings booking link.
@@ -153,11 +157,16 @@ The table has dropdown filters:
   - **Disqualified reason (pipeline)** is the pipeline's NO-GO reason (`spam`, `vendor pitch`, `student`,
     `duplicate`...);
 - **status match** and **reason match**, each "matches" or "changed" (from `status_changed` / `reason_changed`).
+- **call invitation**, "yes" or "no" (from `call_invitation`). A "true" cell is highlighted in the table.
 
 Each filter is a checkbox dropdown, so you can pick **several values**. Values within one filter are
 alternatives: Category = ICP-LEAD + NON-ICP LEAD shows both. Different filters must all match. They also combine
 with a free-text search. Counts update to reflect the other filters, so
-you can see the effect of a combination before choosing it. Clicking a category chip in the summary adds or removes
+you can see the effect of a combination before choosing it. **Layout.** The page fits the window: the results table takes the remaining height and scrolls inside, in both
+directions, with its header row fixed. On screens under 500px tall the page scrolls instead, and the table is
+one screen tall, scrolling vertically inside.
+
+Clicking a category chip in the summary adds or removes
 that category, and there's a toggle to hide the source columns.
 
 **No actions are taken.** `/classify` only describes and categorizes: no emails, tickets, Slack posts or HubSpot
@@ -208,7 +217,10 @@ One row per lead, in three parts:
 | EX-SALES | **Routed to account manager** | Existing customer |
 | EX-SUPPORT | **Routed to support** | Existing customer |
 | NO-GO (duplicate) | Duplicate | Repeat submission |
+| NO-GO (unresponsive) | Unresponsive (kept) | (none) |
+| REVIEW (repeat, no reply) | Nurture | (none) |
 | NO-GO (spam / vendor pitch / student / competition) | Disqualified | Spam or test / Vendor pitch / Student or researcher / Suspected competitor |
+| NO-GO (no company) | Disqualified | No company information (a new value: add it to the reason property in HubSpot) |
 
 The comparison columns:
 - `initial_status` / `initial_disqualification_reason`: the lead's values before the pipeline.
@@ -222,6 +234,12 @@ The comparison columns:
 - `status_protected`: `true` when the status was **not** changed because the lead's current status is protected.
   `LEDGERLINE_PROTECTED_STATUSES` is a JSON list, default `["Nurture", "Unresponsive", "Converted to opportunity"]`. This applies to SDR-owned leads too.
   The status and reason are kept. The category's actions still run, apart from the ICP invitation.
+- `call_invitation`: `true` when processing the lead sends the call (demo) invitation email.
+  `call_invitation_reason` names the AE who sends it, or says why not (not ICP-LEAD, owner is not an SDR, status
+  stays Nurture, no HubSpot lead to transfer, already invited...). The ICP handler applies the same check before
+  sending. When the lead was processed, it reports what actually happened. In a dry run (`classify`, the
+  frontend) it predicts the outcome: a CSV lead is judged as if it were a HubSpot lead, and a HubSpot lead's earlier
+  invitations are not read. Also logged as `call_invitation` in `lead.done`.
 - `category_matches_initial`:
   - `true` when the category agrees with the earlier status and reason. A `Working` lead that later became
     `Unresponsive` or `Converted to opportunity` still agrees.
@@ -256,18 +274,24 @@ factory with `@register_matcher("name")`.
 
 ### 2. Categorize (`pipeline/steps/categorize.py`)
 
-These are pure rules with no I/O, checked in this order:
+These are pure rules with no I/O, checked in this order. The first rule that matches decides.
 
-| Category | When |
-|---|---|
-| **NO-GO LEAD** (kept) | the lead's reason is **Vendor pitch** or **Suspected competitor** (or "suspected competition"), **whatever its status**: NO-GO with that reason, before every other rule, including the junk check |
-| **NO-GO LEAD** | junk, duplicate, competition, `is_student`, or the message is spam / vendor pitch / student / competitor with certainty ≥ 0.7. `disqualified_reason` says which. |
-| (duplicates) | A duplicate from an **existing customer** whose message is a **purchase** or **support** enquiry with certainty **above 0.7** becomes **EX-SALES** or **EX-SUPPORT** instead of NO-GO. Every other duplicate stays NO-GO, including those flagged as students or competitors. |
-| **EX-SUPPORT** | existing customer and the message is a support request (certainty ≥ 0.6) |
-| **EX-SALES** | existing customer, anything else (upgrade, downgrade, seats, features, or no message) |
-| **ICP-LEAD** | matches the ICP, business email, real company, and the message wants to buy (or there is no message) |
-| **NON-ICP LEAD** | outside the ICP, but a real company with a business email whose message wants to buy |
-| **REVIEW** | everything else: a vague message, a support request with no matching customer, a weak existing-customer support signal, a personal email... |
+| # | Category | When |
+|---|---|---|
+| 1 | **NO-GO LEAD** (kept) | the lead's reason is **Vendor pitch** or **Suspected competitor** (or "suspected competition"), **whatever its status**: NO-GO with that reason |
+| 2 | **NO-GO LEAD** (unresponsive) | the lead's initial status is **Unresponsive**: NO-GO with reason `unresponsive`. Its status stays Unresponsive (not Disqualified). |
+| 3 | **NO-GO LEAD** (junk, competition, student, message) | in this order: junk (`spam`), `is_competition` (`competition`), `is_student` (`student`), or the message is spam / vendor pitch / student / competitor with certainty ≥ 0.7. `disqualified_reason` says which. These come before every rule below, so a duplicate student is `student`, not `duplicate`. |
+| 4 | **NO-GO LEAD** (no company) | a **personal email** **or** **no company information** (either one is enough): NO-GO, reason `no company`, status Disqualified / **No company information** (a value to add in HubSpot). Runs before the duplicate and existing-customer rules, so it also applies to existing customers flagged with a personal email (rare: an address with support tickets is never flagged as personal) and to Duplicate leads that want to buy. |
+| 5 | **NO-GO LEAD** (disqualified by a non-SDR) | the lead's initial status is **Disqualified** and its owner (name or HubSpot owner ID) is **not** in `LEDGERLINE_SDR_OWNERS` (e.g. an AE disqualified it): NO-GO, status and reason kept as they are. Needs `LEDGERLINE_SDR_OWNERS` set; a lead with no owner doesn't count. Rules 1–4 can claim such a lead first; its status stays locked either way. |
+| 6 | **REVIEW** (repeat, no reply) | the lead's initial status is **Duplicate**, its previous lead from the same email was **ICP-LEAD** or **NON-ICP LEAD**, and the message says it's another attempt because nobody got back to them (`is_repeat_no_reply`): REVIEW with status **Nurture**. A 3rd attempt is treated like the 2nd. In a batch (`classify`, the frontend), the earlier lead is categorized in the same run. For a single HubSpot lead (webhook, `process-hubspot-lead`), the contact's earlier leads are fetched from HubSpot, at most `LEDGERLINE_PREVIOUS_LEADS_LOOKUP` (3) of the most recent, and categorized as a dry run, with no lookup of their own, so it never recurses. |
+| 7 | **REVIEW** (duplicate that wants to buy) | the lead's initial status is **Duplicate**, it has a message, and the message intent is **purchase** with certainty **above 0.7**: REVIEW with status **Nurture**. Not for existing customers (rule 8 routes them to EX-SALES). |
+| 8 | **NO-GO LEAD** (duplicate) / EX-SALES / EX-SUPPORT | a repeat submission from the same email in the last `LEDGERLINE_DUPLICATE_WINDOW_DAYS` (30): NO-GO `duplicate`, unless it's from an **existing customer** whose message is a **purchase** or **support** enquiry with certainty **above 0.7**, which becomes **EX-SALES** or **EX-SUPPORT**. |
+| 9 | **EX-SUPPORT** | existing customer and the message is a support request (certainty ≥ 0.6); below 0.6 it's REVIEW |
+| 10 | **EX-SALES** | existing customer, anything else (upgrade, downgrade, seats, features, or no message) |
+| 11 | **REVIEW** | a support request with no matching customer, or a vague message (unclear, or certainty < 0.6) |
+| 12 | **ICP-LEAD** | matches the ICP, and the message wants to buy (or there is no message) |
+| 13 | **NON-ICP LEAD** | outside the ICP, and the message wants to buy |
+| 14 | **REVIEW** | everything else (e.g. outside the ICP with no message) |
 
 ### 3. Process (`pipeline/steps/process.py`)
 
@@ -471,6 +495,7 @@ the environment or, for one run, as a CLI option. The `classify`, `classify-mess
 | `LEDGERLINE_LLM_API_KEY` | | unset | Provider API key; if unset, falls back to `ANTHROPIC_API_KEY` or an `ant auth login` profile |
 | `LEDGERLINE_LLM_SERVER_FALLBACK` | | `false` | Retry on a fallback model when a safety classifier declines (Opus, Sonnet and Fable models; never sent for Haiku) |
 | `LEDGERLINE_LLM_CONCURRENCY` | | `4` | Message checks running at once |
+| `LEDGERLINE_LLM_PROMPT_CACHE` | | `5m` | Prompt caching of the classifier's system prompt: `5m`, `1h` or `off`. See below. |
 
 ```bash
 # Try a bigger model and more reasoning on a sample, without changing .env
@@ -484,7 +509,23 @@ the run before any request is made. `GET /health` reports the backend, model and
 using.
 
 Output is native structured outputs into `MessageCheck`. Only leads with a message are sent; junk is filtered
-out first. The prompt treats the message as untrusted data.
+out first. The prompt treats the message as untrusted data, and the sender can't close its `<message>` tag.
+
+**Prompt caching.** Every check sends the same system prompt (the instructions plus worked examples), so it is
+cached: after the first request it is read from the cache at about a tenth of the input price, and requests are
+a little faster. The lead's own details go in the user message, after the cached part.
+- **Minimum length.** Claude Haiku 5.5 caches nothing under 512 tokens, and says nothing about it. The system
+  prompt is about 800 tokens, and a test keeps it above that. If you shorten the instructions or switch to a model
+  with a higher minimum, check that `cache_read_tokens` still appears in the `llm.classify` log.
+- **Keep it static.** Don't put per-lead or per-day values (dates, names) into `INSTRUCTIONS`; that would change
+  the cached prefix on every request.
+- **Warm-up.** When the cache is cold, one check runs first and the others wait for it, because a cache entry only
+  exists once a response has started. Without this, a batch would pay the cache write once per concurrent check.
+  It costs one request's latency at the start of a batch.
+- **Lifetime.** `5m` (default) suits batches (`classify`, the frontend), where checks follow each other closely;
+  each check refreshes it. Webhooks arriving minutes apart mostly miss it, and each miss writes the cache at 1.25×
+  the input price for the prompt part, a few hundred tokens. `1h` keeps it across quieter periods at a 2× write
+  price. `off` disables it.
 
 **Adding a provider.** Subclass `LLMBackend`, set `default_model`, implement `build_model()`, and decorate it
 with `@register_backend("name")`. If the provider has fewer effort levels, narrow `supported_efforts`;
@@ -498,12 +539,13 @@ Each step logs one event per lead, keyed by `lead_id` (and `hubspot_lead_id` whe
 |---|---|---|
 | `describe.source` (DEBUG) | each source in step 1 | `source`, `result`, `duration_ms` |
 | `describe.source.failed` (WARNING) | a source that failed | `source`, `error` |
-| `llm.classify` | the message check | `model` (the one that answered), `effort`, `intent`, `certainty`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `total_tokens`, `requests`, `duration_ms` |
+| `llm.classify` | the message check | `model` (the one that answered), `effort`, `intent`, `certainty`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `total_tokens`, `requests`, `duration_ms` |
 | `llm.classify.failed` (WARNING) | a message check that failed | `model`, `error`, `duration_ms` |
 | `describe.done` | step 1 | existing customer, previous leads, flags, message result, ICP tier, `llm_tokens` |
 | `categorize.done` | step 2 | `category`, `disqualified_reason`, `reasons` |
 | `process.done` | step 3 (WARNING if anything failed) | `actions`, `skipped`, `errors`, `invited_by`, `zendesk_ticket_id` |
 | `process.skipped` | step 3, lead not owned by an SDR: nothing done | `category`, `owner`, `hubspot_owner_id` |
+| `previous_leads.lookup` / `..._failed` | repeat-submission rule, single HubSpot lead | `found`, `categorized`, `previous` (lead:category) |
 | `lead.done` | the whole run of one lead | `category`, `llm_tokens`, `duration_ms` |
 | `lead_update.done` | lead update rule | `acted`, `reason`, `invited_by`, `meeting_id` |
 | `followup.lead`, `followup.done` | follow-up job | per-lead `action` / `step` / `reason`, then counts |

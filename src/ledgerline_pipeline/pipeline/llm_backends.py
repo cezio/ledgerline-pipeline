@@ -89,6 +89,11 @@ class LLMBackend(ABC):
     def model_settings(self) -> ModelSettings | None:
         return None
 
+    @property
+    def prompt_cache_ttl_s(self) -> float | None:
+        """How long the provider keeps the cached system prompt, or None when this backend doesn't cache it."""
+        return None
+
 
 @register_backend("mock")
 class MockBackend(LLMBackend):
@@ -124,6 +129,11 @@ class AnthropicBackend(LLMBackend):
         from pydantic_ai.models.anthropic import AnthropicModelSettings
 
         ms = AnthropicModelSettings(max_tokens=4096)
+        if self.settings.llm_prompt_cache != "off":
+            # cache_control on the system prompt: every check sends the same instructions, so after the first request
+            # they are read from the cache (~10% of the input price) instead of processed again. The instructions must
+            # stay above the model's minimum cacheable length (512 tokens on Haiku 5.5) or nothing is cached.
+            ms["anthropic_cache_instructions"] = self.settings.llm_prompt_cache
         if self.effort is not None:
             ms["anthropic_effort"] = self.effort
         # Haiku has no server-side refusal fallback, so only send it for models that support it.
@@ -132,3 +142,7 @@ class AnthropicBackend(LLMBackend):
             ms["anthropic_betas"] = ["server-side-fallback-2026-07-01"]
             ms["extra_body"] = {"fallbacks": "default"}
         return ms
+
+    @property
+    def prompt_cache_ttl_s(self) -> float | None:
+        return {"off": None, "5m": 300.0, "1h": 3600.0}[self.settings.llm_prompt_cache]

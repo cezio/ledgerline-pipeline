@@ -55,8 +55,8 @@ def test_existing_customers(intent, certainty, expected):
     (dict(intent=MessageIntent.PURCHASE), Category.ICP_LEAD),
     (dict(), Category.ICP_LEAD),  # no message, ICP match, business contact
     (dict(intent=MessageIntent.PURCHASE, icp=NO_MATCH), Category.NON_ICP_LEAD),
-    (dict(intent=MessageIntent.PURCHASE, is_personal_email=True), Category.REVIEW),
-    (dict(intent=MessageIntent.PURCHASE, icp=NO_MATCH, is_no_company=True), Category.REVIEW),
+    (dict(intent=MessageIntent.PURCHASE, is_personal_email=True), Category.NO_GO),  # personal email alone is enough
+    (dict(intent=MessageIntent.PURCHASE, icp=NO_MATCH, is_no_company=True), Category.NO_GO),  # so is no company
     (dict(intent=MessageIntent.SUPPORT), Category.REVIEW),  # support, but not a customer
     (dict(intent=MessageIntent.UNCLEAR, certainty=0.5), Category.REVIEW),
     (dict(icp=NO_MATCH), Category.REVIEW),  # no message, outside ICP
@@ -81,6 +81,7 @@ def test_student_flag_is_no_go_even_with_a_buying_message():
     (MessageIntent.SUPPORT, 0.5, {}, Category.NO_GO),
     (MessageIntent.UNCLEAR, 0.9, {}, Category.NO_GO),
     (None, 0, {}, Category.NO_GO),                                # no message
+    # Student and competitor checks run before the duplicate rule, so they give the reason.
     (MessageIntent.PURCHASE, 0.9, {"customer": True, "is_student": True}, Category.NO_GO),
     (MessageIntent.PURCHASE, 0.9, {"customer": True, "is_competition": True}, Category.NO_GO),
 ])
@@ -88,7 +89,8 @@ def test_duplicate_with_clear_purchase_or_support_message_is_routed(intent, cert
     c = categorize(profile(intent, certainty, previous_leads_same_email_recent=1, **extra))
     assert c.category is expected
     if expected is Category.NO_GO:
-        assert c.disqualified_reason == "duplicate"
+        reason = "student" if extra.get("is_student") else "competition" if extra.get("is_competition") else "duplicate"
+        assert c.disqualified_reason == reason
     else:
         assert "repeat submission" in c.reasons[0] and c.disqualified_reason is None
 
@@ -155,3 +157,61 @@ def test_vendor_pitch_is_no_go_whatever_the_status(status, reason):
     c = categorize(p)
     assert c.category is Category.NO_GO and c.disqualified_reason == "vendor pitch"
     assert c.status == "Disqualified" and c.status_reason == "Vendor pitch"
+
+
+
+@pytest.mark.parametrize("status", ["Unresponsive", "unresponsive", " UNRESPONSIVE "])
+def test_unresponsive_lead_is_no_go(status):
+    from ledgerline_pipeline.models import Lead
+
+    p = profile(MessageIntent.PURCHASE, 0.95, customer=True)  # would otherwise be EX-SALES
+    p.lead = Lead(lead_id="x", email="a@b.example", status=status)
+    c = categorize(p)
+    assert c.category is Category.NO_GO and c.disqualified_reason == "unresponsive"
+    assert (c.status, c.status_reason) == ("Unresponsive", "")  # not disqualified
+
+
+def test_initial_reason_wins_over_unresponsive_status():
+    from ledgerline_pipeline.models import Lead
+
+    p = profile(None)
+    p.lead = Lead(lead_id="x", status="Unresponsive", disqualified_reason="Vendor pitch")
+    assert categorize(p).disqualified_reason == "vendor pitch"
+
+
+def test_other_statuses_are_not_no_go_by_themselves():
+    from ledgerline_pipeline.models import Lead
+
+    for status in ("Working", "Nurture", "Converted to opportunity", ""):
+        p = profile(MessageIntent.PURCHASE, 0.95)
+        p.lead = Lead(lead_id="x", email="a@b.example", status=status)
+        assert categorize(p).category is Category.ICP_LEAD, status
+
+
+@pytest.mark.parametrize("flags", [
+    dict(is_personal_email=True, is_no_company=True),
+    dict(is_personal_email=True),
+    dict(is_no_company=True),
+])
+@pytest.mark.parametrize("intent", [None, MessageIntent.PURCHASE, MessageIntent.SUPPORT, MessageIntent.UNCLEAR])
+def test_personal_email_or_no_company_is_no_go(intent, flags):
+    c = categorize(profile(intent, **flags))
+    assert c.category is Category.NO_GO and c.disqualified_reason == "no company"
+    assert (c.status, c.status_reason) == ("Disqualified", "No company information")
+
+
+def test_personal_email_rule_runs_before_existing_customers():
+    # Current order: an existing customer flagged with a personal email is NO-GO, not routed. (In practice describe
+    # clears is_personal_email when the email has support tickets, and a matched customer is never is_no_company.)
+    c = categorize(profile(MessageIntent.SUPPORT, 0.8, customer=True, is_personal_email=True))
+    assert c.category is Category.NO_GO and c.disqualified_reason == "no company"
+
+
+def test_initial_reason_rules_run_before_personal_email_rule():
+    from ledgerline_pipeline.models import Lead
+
+    p = profile(MessageIntent.PURCHASE, is_personal_email=True)
+    p.lead = Lead(lead_id="x", email="a@b.example", status="Disqualified", disqualified_reason="Vendor pitch")
+    assert categorize(p).disqualified_reason == "vendor pitch"
+    p.lead = Lead(lead_id="x", email="a@b.example", status="Unresponsive")
+    assert categorize(p).disqualified_reason == "unresponsive"

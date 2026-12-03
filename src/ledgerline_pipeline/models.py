@@ -91,6 +91,10 @@ class MessageCheck(BaseModel):
     is_upgrade_or_plan_change: bool = Field(
         default=False, description="Asks about seats, upgrade, downgrade, plan or contract changes, or more features."
     )
+    is_repeat_no_reply: bool = Field(
+        default=False,
+        description="The sender says this is another attempt or a resubmission because nobody got back to them.",
+    )
     summary: str = Field(description="One short sentence describing what the sender wants.")
 
 
@@ -131,6 +135,10 @@ class LeadProfile(BaseModel):
     customer_matches: list[CustomerMatch] = Field(default_factory=list)
     previous_leads_count: int = 0
     previous_leads_same_email_recent: int = 0
+    previous_lead_id: str | None = None
+    """The most recent earlier lead from the same email, if any."""
+    previous_lead_category: str | None = None
+    """That lead's category, when it was categorized in the same run (batch). Set by the pipeline."""
     company_data: CompanyData | None = None
     is_no_company: bool = False
     is_personal_email: bool = False
@@ -198,6 +206,9 @@ class Categorization(BaseModel):
     """The CRM lead status this category implies (leads.csv vocabulary). None = leave unchanged."""
     status_reason: str | None = None
     """The CRM disqualified_reason that goes with `status` ("" = none). None = leave unchanged."""
+    carries_category: str | None = None
+    """For a repeat submission routed to REVIEW: the earlier lead's buyer category (ICP-LEAD / NON-ICP LEAD), which a
+    later attempt from the same person should see instead of REVIEW."""
 
 
 class StatusChange(BaseModel):
@@ -241,3 +252,7 @@ class LeadOutcome(BaseModel):
     result: ActionResult | None = None
     """None when the pipeline ran with `execute=False`."""
     status_change: StatusChange | None = None
+    call_invitation: bool = False
+    """The lead triggers (or, in a dry run, would trigger) the call invitation email."""
+    call_invitation_reason: str = ""
+    """Who sends it, or why it isn't sent."""

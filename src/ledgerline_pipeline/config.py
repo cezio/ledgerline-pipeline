@@ -66,6 +66,8 @@ class Settings(BaseSettings):
     llm_server_fallback: bool = False
     """Retry on a fallback model when a safety classifier declines. Supported on Opus/Sonnet/Fable, not Haiku."""
     llm_concurrency: int = 4
+    llm_prompt_cache: Literal["off", "5m", "1h"] = "5m"
+    """Prompt caching of the classifier's system prompt (Anthropic): cache lifetime, or `off`."""
 
     # --- HubSpot -------------------------------------------------------------------------------
     hubspot_base_url: str = "https://api.hubapi.com"
@@ -81,6 +83,13 @@ class Settings(BaseSettings):
     hubspot_status_map: dict[str, str] = {}
     """Status name (Working, Disqualified, Duplicate, ...) -> the value HubSpot stores, e.g. a pipeline stage ID.
     Unmapped statuses are written as-is."""
+    hubspot_lead_message_property: str = ""
+    """Optional lead property holding that lead's own form message. HubSpot keeps the message on the contact and
+    overwrites it with each form fill, so without this, earlier leads of the same person have no message of their
+    own. Empty = read the contact's message."""
+    previous_leads_lookup: int = 3
+    """For the repeat-submission rule on a single HubSpot lead: how many earlier leads of the contact to fetch and
+    categorize (dry run). 0 = off."""
     hubspot_lead_nurture_status: str = "Nurture"
     """Value of the status property for leads moved to nurture after an unanswered follow-up sequence."""
     hubspot_invite_email_id: int = 0

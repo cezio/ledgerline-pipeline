@@ -9,7 +9,7 @@ const rows = [
   ["L3", "", "NO-GO LEAD", "Disqualified", "Disqualified", "false", "true"],
   ["L4", "", "REVIEW", "Working", "", "true", "false"],
 ];
-const none = { category: [], reason: [], sourceReason: [], initial: [], final: [], statusMatch: [], reasonMatch: [] };
+const none = { category: [], reason: [], sourceReason: [], initial: [], final: [], statusMatch: [], reasonMatch: [], invitation: [] };
 const ids = (rs) => rs.map((r) => r[0]);
 const byKey = (k) => FILTERS.find((f) => f.key === k);
 
@@ -77,4 +77,11 @@ test("the source disqualified_reason filter reads the uploaded file's column", (
   assert.deepEqual(filterOptions(data, h, none).sourceReason, [["(none)", 1], ["Too small", 1], ["Vendor pitch", 1]]);
   // A column that exists only after the separator is not a source column.
   assert.equal(columnIndex(["lead_id", "", "category"], "category", { source: true }), -1);
+});
+
+test("the call invitation filter reads call_invitation as yes / no", () => {
+  const h = ["lead_id", "", "category", "call_invitation"];
+  const data = [["L1", "", "ICP-LEAD", "true"], ["L2", "", "ICP-LEAD", "false"], ["L3", "", "REVIEW", "false"]];
+  assert.deepEqual(ids(applyFilters(data, h, { ...none, invitation: ["yes"] })), ["L1"]);
+  assert.deepEqual(filterOptions(data, h, none).invitation, [["no", 2], ["yes", 1]]);
 });

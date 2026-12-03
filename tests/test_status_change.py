@@ -202,3 +202,13 @@ def test_converted_to_opportunity_keeps_status_and_reason(category, dq):
     sc = status_change(lead, cat(category, dq), ["Jules Tan"], s.protected_statuses)
     assert sc.status_protected and not sc.status_changed and not sc.reason_changed
     assert (sc.new_status, sc.new_disqualification_reason) == ("Converted to opportunity", "")
+
+
+
+def test_unresponsive_no_go_matches_initial_and_is_not_disqualified():
+    from ledgerline_pipeline.pipeline import categorize as _categorize  # noqa: F401
+
+    c = cat(Category.NO_GO, "unresponsive")
+    sc = status_change(Lead(lead_id="x", status="Unresponsive"), c, [], [])  # even unprotected
+    assert (sc.new_status, sc.new_disqualification_reason) == ("Unresponsive", "")
+    assert not sc.status_changed and sc.matches_initial is True
